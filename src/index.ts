@@ -71,7 +71,7 @@ export {
   NavItemBadge,
 } from "./sidebar"
 
-// Product menu — the sidebar's "ecosystem" section (login unificado, fase 7)
+// Product menu — the sidebar's «Hedgequarter» section (login unificado, fase 7)
 export {
   ProductMenu,
   productMenuEntries,

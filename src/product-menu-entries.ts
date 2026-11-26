@@ -37,8 +37,8 @@ export interface ProductMenuLabels {
 }
 
 export const PRODUCT_MENU_LABELS: Record<"es" | "en", ProductMenuLabels> = {
-  es: { title: "Ecosistema", open: "Abrir", allProducts: "Todos los productos", switchFund: "Cambiar de fondo" },
-  en: { title: "Ecosystem", open: "Open", allProducts: "All products", switchFund: "Switch fund" },
+  es: { title: "Hedgequarter", open: "Abrir", allProducts: "Todos los productos", switchFund: "Cambiar de fondo" },
+  en: { title: "Hedgequarter", open: "Open", allProducts: "All products", switchFund: "Switch fund" },
 }
 
 /**

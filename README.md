@@ -16,7 +16,7 @@ npm install github:agomezdelacruz21/hedgequarter-ui
 import { Button, Card, cn } from "@hedgequarter/ui";
 ```
 
-## Product menu (sidebar "ecosystem" section)
+## Product menu (sidebar «Hedgequarter» section)
 
 ```tsx
 import { ProductMenu } from "@hedgequarter/ui";
@@ -28,8 +28,15 @@ import { ProductMenu } from "@hedgequarter/ui";
   collapsed={isCollapsed}                 // w-14 sidebar: monograms/icons, names as tooltips
   locale="es"                             // "es" | "en"
   switchFundHref="/auth/launch?prompt=select_account" // optional; or onSwitchFund
+  folded={folded.includes("hedgequarter")} // optional: with onToggleFolded the heading folds the list
+  onToggleFolded={() => toggle("hedgequarter")}
 />
 ```
+
+Since 0.3.0 (26-nov-2026) the section is titled «Hedgequarter» (es and en)
+and has no top border: place it right after the sidebar's own sections,
+inside the same scrolling area, so it reads as one more section. The host
+keeps the folded state (e.g. per browser, like its other sections).
 
 Each product links to its own `/auth/launch` (HQ Auth resolves the fund);
 "All products" goes to `https://auth.hedgequarter.com/hub`. No tokens, no

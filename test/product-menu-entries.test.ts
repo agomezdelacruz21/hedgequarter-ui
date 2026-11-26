@@ -4,7 +4,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { productMenuEntries, safeHref } from "../src/product-menu-entries.ts"
+import { PRODUCT_MENU_LABELS, productMenuEntries, safeHref } from "../src/product-menu-entries.ts"
 
 test("safeHref accepts http(s) URLs and single-slash paths", () => {
   for (const ok of [
@@ -61,4 +61,9 @@ test("entries: an origin that is not an http(s) URL drops that product", () => {
     },
   })
   assert.deepEqual(list, [{ product: "ledger", name: "Ledger", href: "http://localhost:3002/auth/launch" }])
+})
+
+test("the section is titled «Hedgequarter» in both languages (26-nov-2026)", () => {
+  assert.equal(PRODUCT_MENU_LABELS.es.title, "Hedgequarter")
+  assert.equal(PRODUCT_MENU_LABELS.en.title, "Hedgequarter")
 })
