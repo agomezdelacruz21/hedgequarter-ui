@@ -50,3 +50,5 @@ export { AlertTriangle as WarningIcon } from "lucide-react"
 export { Clock as PendingIcon } from "lucide-react"
 export { Send as SendIcon } from "lucide-react"
 export { Banknote as BanknoteIcon } from "lucide-react"
+// A wallet held by several signers (multisig), e.g. on Ledger's wallet graph.
+export { Link as ChainIcon } from "lucide-react"

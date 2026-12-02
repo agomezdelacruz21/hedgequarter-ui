@@ -125,4 +125,5 @@ export {
   PendingIcon,
   SendIcon,
   BanknoteIcon,
+  ChainIcon,
 } from "./icons"
