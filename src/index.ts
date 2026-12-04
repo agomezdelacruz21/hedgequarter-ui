@@ -193,3 +193,18 @@ export {
   BanknoteIcon,
   ChainIcon,
 } from "./icons"
+
+// Product entry and error screen (logins homogéneos, fase 2b)
+export {
+  authErrorKind,
+  safeNextPath,
+  signedOutNotice,
+  AUTH_ERROR_KINDS,
+  DEFAULT_BLOCKED_NEXT_PATHS,
+  SIGNED_OUT_PARAM,
+  HQ_NOTICE_PARAM,
+  HQ_NOTICE_SIGNED_OUT,
+} from "./auth-entry"
+export type { AuthErrorKind } from "./auth-entry"
+export { AuthErrorScreen, AUTH_ERROR_LABELS, displayableErrorCode } from "./auth-error-screen"
+export type { AuthErrorScreenProps, AuthErrorLabels, AuthErrorCopy } from "./auth-error-screen"
