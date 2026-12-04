@@ -10,6 +10,7 @@ import { createElement as h } from "react"
 import { renderToString } from "react-dom/server"
 
 import { LanguageSelect, PreferencesControls, ThemeToggle, chooseLanguage, chooseTheme } from "../src/preferences-controls.tsx"
+import { startPreferencesSync } from "../src/preferences.ts"
 import { installFakeBrowser } from "./support/fake-browser.ts"
 
 const pressed = (html: string, option: "light" | "dark") => {
@@ -180,4 +181,29 @@ test("chooseLanguage refuses a language outside the list", () => {
 test("LanguageSelect: the list has a maximum height (scrolls with many languages)", () => {
   const src = readFileSync(new URL("../src/preferences-controls.tsx", import.meta.url), "utf8")
   assert.match(src, /max-h-\[min\(16rem,var\(--radix-select-content-available-height\)\)\]/)
+})
+
+test("sync (4 steps, language): after choosing in the shared selector, the next change elsewhere is followed", () => {
+  // Trace / Grid: they change language without reloading
+  const b = installFakeBrowser({ cookie: "hq_lang=en" })
+  try {
+    let current = "en" // 1. the product shows English
+    const seen: string[] = []
+    const stop = startPreferencesSync({ getLang: () => current, onLangChange: (l) => (seen.push(l), (current = l)) })
+    b.jar.set("hq_lang", "es") // 2. another product picks Spanish; this one follows
+    b.dispatch(b.window, "focus")
+    assert.deepEqual(seen, ["es"])
+    assert.equal(current, "es")
+    // 3. here the person picks English in the shared selector (no event)
+    assert.equal(chooseLanguage("en", { current, onLanguageChange: (l) => (current = l) }), true)
+    assert.equal(current, "en")
+    b.jar.set("hq_lang", "es") // 4. another product picks Spanish again
+    b.visibilityState = "visible"
+    b.dispatch(b.document, "visibilitychange")
+    assert.deepEqual(seen, ["es", "es"])
+    assert.equal(current, "es", "Spanish again without reloading")
+    stop()
+  } finally {
+    b.uninstall()
+  }
 })

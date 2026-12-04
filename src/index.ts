@@ -110,10 +110,13 @@ export {
   matchLanguage,
   resolveLanguage,
   getServerPreferences,
+  getServerPreferencesFromHeaders,
   cookieDomainFor,
   serializePreferenceCookie,
   expireHostOnlyCookie,
   preferenceRenewalHeaders,
+  isDocumentNavigation,
+  renewPreferenceCookies,
   writeThemeCookie,
   writeLangCookie,
   systemPrefersLight,
@@ -124,8 +127,9 @@ export {
   setTheme,
   getAppliedTheme,
   startPreferencesSync,
+  forgetLanguageNotice,
 } from "./preferences"
-export type { HqTheme, HqLanguage, SupportedLanguages, PreferencesLabels } from "./preferences"
+export type { HqTheme, HqLanguage, SupportedLanguages, PreferencesLabels, HeadersLike, RequestLike } from "./preferences"
 export { hqPreferencesScript } from "./preferences-script"
 export type { HqPreferencesScriptOptions } from "./preferences-script"
 export {

@@ -12,7 +12,11 @@ import {
   languageCodes,
   preferenceRenewalHeaders,
   cookieDomainFor,
+  forgetLanguageNotice,
   getServerPreferences,
+  getServerPreferencesFromHeaders,
+  isDocumentNavigation,
+  renewPreferenceCookies,
   matchLanguage,
   parseAcceptLanguage,
   parseLang,
@@ -477,4 +481,181 @@ test("sync: pageshow from the back/forward cache re-checks; a normal pageshow do
   } finally {
     b.uninstall()
   }
+})
+
+// ── 0.4.1: sync after a choice made on this page ────────────────────────
+
+test("sync (4 steps, theme): a choice made here does not hide the next change made elsewhere", () => {
+  const b = installFakeBrowser({ cookie: "hq_theme=dark" })
+  try {
+    b.root.classList.add("dark")
+    startPreferencesSync({})
+    b.jar.set("hq_theme", "light") // 2. another product picks light
+    b.dispatch(b.window, "focus")
+    assert.equal(b.root.classList.contains("dark"), false)
+    setTheme("dark") // 3. here the person picks dark again (no event)
+    assert.equal(b.root.classList.contains("dark"), true)
+    b.jar.set("hq_theme", "light") // 4. another product picks light again
+    b.visibilityState = "visible"
+    b.dispatch(b.document, "visibilitychange")
+    assert.equal(b.root.classList.contains("dark"), false, "light again without reloading")
+  } finally {
+    b.uninstall()
+  }
+})
+
+test("sync (4 steps, language): a product that changes language through applyLang keeps following", () => {
+  const b = installFakeBrowser({ cookie: "hq_lang=en" })
+  try {
+    let current = "en"
+    const paint = (l: string) => {
+      current = l
+      applyLang(l)
+    }
+    paint("en")
+    const seen: string[] = []
+    startPreferencesSync({ getLang: () => current, onLangChange: (l) => (seen.push(l), paint(l)) })
+    b.jar.set("hq_lang", "es") // 2. another product picks Spanish; this one follows
+    b.dispatch(b.window, "focus")
+    assert.deepEqual(seen, ["es"])
+    assert.equal(current, "es")
+    writeLangCookie("en") // 3. here, with the product's own control: English
+    paint("en")
+    b.jar.set("hq_lang", "es") // 4. another product picks Spanish again
+    b.dispatch(b.window, "focus")
+    assert.deepEqual(seen, ["es", "es"])
+    assert.equal(current, "es")
+  } finally {
+    b.uninstall()
+  }
+})
+
+test("sync: a product that never follows is told once, however many returns", () => {
+  const b = installFakeBrowser({ cookie: "hq_lang=en" })
+  try {
+    const seen: string[] = []
+    startPreferencesSync({ getLang: () => "es", onLangChange: (l) => seen.push(l) })
+    for (let i = 0; i < 4; i++) {
+      b.dispatch(b.window, "focus")
+      b.dispatch(b.window, "pageshow", { persisted: true })
+    }
+    assert.deepEqual(seen, ["en"])
+    assert.equal(b.session["hq-prefs-lang-notified"], "en")
+  } finally {
+    b.uninstall()
+  }
+})
+
+test("forgetLanguageNotice clears the remembered report (sessionStorage) and re-arms the sync", () => {
+  const b = installFakeBrowser({ cookie: "hq_lang=en" })
+  try {
+    const seen: string[] = []
+    startPreferencesSync({ getLang: () => "es", onLangChange: (l) => seen.push(l) })
+    b.dispatch(b.window, "focus")
+    forgetLanguageNotice()
+    assert.equal(b.session["hq-prefs-lang-notified"], undefined)
+    b.dispatch(b.window, "focus")
+    assert.deepEqual(seen, ["en", "en"])
+  } finally {
+    b.uninstall()
+  }
+})
+
+test("applyLang re-arms the sync only when <html lang> really changes", () => {
+  const b = installFakeBrowser({ cookie: "hq_lang=en" })
+  try {
+    applyLang("es")
+    const seen: string[] = []
+    startPreferencesSync({ getLang: () => "es", onLangChange: (l) => seen.push(l) })
+    b.dispatch(b.window, "focus")
+    applyLang("es") // same language painted again (every render): nothing to forget
+    b.dispatch(b.window, "focus")
+    assert.deepEqual(seen, ["en"])
+  } finally {
+    b.uninstall()
+  }
+})
+
+// ── 0.4.1: server renewal from the request ──────────────────────────────
+
+const req = (url: string, headers: Record<string, string>, method = "GET") => ({ method, url, headers: new Headers(headers) })
+const NAV = { "sec-fetch-dest": "document", accept: "text/html,*/*" }
+
+test("isDocumentNavigation: pages yes; API, assets, fetches, prefetches and POST no", () => {
+  assert.equal(isDocumentNavigation(req("https://x.test/ledgers/1", NAV)), true)
+  assert.equal(isDocumentNavigation(req("https://x.test/", { accept: "text/html" })), true, "no Sec-Fetch-Dest: Accept decides")
+  assert.equal(isDocumentNavigation(req("https://x.test/api/x", NAV)), false)
+  assert.equal(isDocumentNavigation(req("https://x.test/api", NAV)), false)
+  assert.equal(isDocumentNavigation(req("https://x.test/_next/static/a.js", NAV)), false)
+  assert.equal(isDocumentNavigation(req("https://x.test/apis", NAV)), true, "only the /api segment")
+  assert.equal(isDocumentNavigation(req("https://x.test/p", { ...NAV, "sec-fetch-dest": "empty" })), false)
+  assert.equal(isDocumentNavigation(req("https://x.test/p", { accept: "*/*" })), false)
+  assert.equal(isDocumentNavigation(req("https://x.test/p", {})), false)
+  assert.equal(isDocumentNavigation(req("https://x.test/p", NAV, "POST")), false)
+  assert.equal(isDocumentNavigation(req("https://x.test/p", NAV, "HEAD")), false)
+  assert.equal(isDocumentNavigation(req("https://x.test/p", { ...NAV, purpose: "prefetch" })), false)
+  assert.equal(isDocumentNavigation(req("https://x.test/p", { ...NAV, "sec-purpose": "prefetch;prerender" })), false)
+  assert.equal(isDocumentNavigation({ method: "GET", url: "not a url", headers: new Headers(NAV) }), false)
+})
+
+test("renewPreferenceCookies: public Host behind next start (URL says localhost) → shared Domain and Secure", () => {
+  const out = renewPreferenceCookies(
+    req("http://localhost:3000/alerts", { ...NAV, host: "trace.hedgequarter.com", "x-forwarded-proto": "https", cookie: "hq_theme=light; hq_lang=es" })
+  )
+  assert.deepEqual(out, [
+    "hq_theme=light; Path=/; Max-Age=31536000; SameSite=Lax; Domain=.hedgequarter.com; Secure",
+    "hq_lang=es; Path=/; Max-Age=31536000; SameSite=Lax; Domain=.hedgequarter.com; Secure",
+  ])
+})
+
+test("renewPreferenceCookies: X-Forwarded-Host / -Proto first values win; the URL only without headers", () => {
+  const fwd = renewPreferenceCookies(
+    req("http://10.0.0.5:8080/", {
+      ...NAV,
+      host: "10.0.0.5:8080",
+      "x-forwarded-host": "ledger.hedgequarter.com, proxy.internal",
+      "x-forwarded-proto": "https,http",
+      cookie: "hq_theme=dark",
+    })
+  )
+  assert.deepEqual(fwd, ["hq_theme=dark; Path=/; Max-Age=31536000; SameSite=Lax; Domain=.hedgequarter.com; Secure"])
+  const plain = renewPreferenceCookies(req("http://localhost:3000/", { ...NAV, host: "localhost:3000", cookie: "hq_theme=dark" }))
+  assert.deepEqual(plain, ["hq_theme=dark; Path=/; Max-Age=31536000; SameSite=Lax"])
+  const urlOnly = renewPreferenceCookies(req("https://grid.hedgequarter.com/", { ...NAV, cookie: "hq_theme=dark" }))
+  assert.deepEqual(urlOnly, ["hq_theme=dark; Path=/; Max-Age=31536000; SameSite=Lax; Domain=.hedgequarter.com; Secure"])
+})
+
+test("renewPreferenceCookies: trap host → no Domain; not a document → nothing", () => {
+  const cookie = "hq_theme=light"
+  assert.deepEqual(renewPreferenceCookies(req("http://localhost:3000/", { ...NAV, host: "evilhedgequarter.com", "x-forwarded-proto": "https", cookie })), [
+    "hq_theme=light; Path=/; Max-Age=31536000; SameSite=Lax; Secure",
+  ])
+  assert.deepEqual(renewPreferenceCookies(req("http://localhost:3000/", { ...NAV, host: "hedgequarter.com.evil.io", cookie })), [
+    "hq_theme=light; Path=/; Max-Age=31536000; SameSite=Lax",
+  ])
+  const host = { host: "trace.hedgequarter.com", cookie }
+  assert.deepEqual(renewPreferenceCookies(req("http://localhost:3000/api/x", { ...NAV, ...host })), [])
+  assert.deepEqual(renewPreferenceCookies(req("http://localhost:3000/p", { ...NAV, ...host, "sec-fetch-dest": "empty" })), [])
+  assert.deepEqual(renewPreferenceCookies(req("http://localhost:3000/p", { ...host, accept: "*/*" })), [])
+  assert.deepEqual(renewPreferenceCookies(req("http://localhost:3000/p", { ...NAV, ...host }, "POST")), [])
+})
+
+test("renewPreferenceCookies: two copies on a hedgequarter host → host-only copy expired first; supported languages respected", () => {
+  const out = renewPreferenceCookies(
+    req("http://localhost:3000/", { ...NAV, host: "ledger.hedgequarter.com", "x-forwarded-proto": "https", cookie: "hq_lang=en; hq_lang=fr" }),
+    { supported: ["es", "en", "fr"] }
+  )
+  assert.deepEqual(out, [
+    "hq_lang=; Path=/; Max-Age=0; SameSite=Lax; Secure",
+    "hq_lang=fr; Path=/; Max-Age=31536000; SameSite=Lax; Domain=.hedgequarter.com; Secure",
+  ])
+  assert.deepEqual(renewPreferenceCookies(req("https://x.test/", { ...NAV, cookie: "hq_lang=fr" })), [], "fr not supported by default")
+})
+
+test("getServerPreferencesFromHeaders reads the raw Cookie header (no %xx decoding)", () => {
+  const h = new Headers({ cookie: "hq_theme=light; hq_lang=%65s", "accept-language": "en-GB,en;q=0.9" })
+  assert.deepEqual(getServerPreferencesFromHeaders(h), { theme: "light", lang: "en", langFromCookie: false })
+  const ok = new Headers({ cookie: "hq_lang=fr", "accept-language": "es" })
+  assert.deepEqual(getServerPreferencesFromHeaders(ok, { supported: ["es", "en", "fr"] }), { theme: null, lang: "fr", langFromCookie: true })
+  assert.deepEqual(getServerPreferencesFromHeaders(new Headers()), { theme: null, lang: "en", langFromCookie: false })
 })

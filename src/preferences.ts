@@ -229,6 +229,38 @@ export function getServerPreferences(input: {
   }
 }
 
+/** Anything with `get(name)` for headers: `Headers`, Next's `headers()`. */
+export interface HeadersLike {
+  get(name: string): string | null | undefined
+}
+
+/**
+ * Same as `getServerPreferences`, straight from the request headers
+ * (`(await headers())` in a Next layout, `request.headers` in a proxy).
+ * Reads the RAW `Cookie` header: Next's `cookies().toString()` decodes
+ * `%xx` (`hq_lang=%65s` would come out as `es`), and the contract takes
+ * the value as it is.
+ */
+export function getServerPreferencesFromHeaders(
+  headers: HeadersLike,
+  options: { supported?: SupportedLanguages } = {}
+): { theme: HqTheme | null; lang: string; langFromCookie: boolean } {
+  return getServerPreferences({
+    cookie: headerValue(headers, "cookie"),
+    acceptLanguage: headerValue(headers, "accept-language"),
+    supported: options.supported,
+  })
+}
+
+function headerValue(headers: HeadersLike | null | undefined, name: string): string | null {
+  try {
+    const v = headers?.get(name)
+    return typeof v === "string" ? v : null
+  } catch {
+    return null
+  }
+}
+
 // ── Writing ─────────────────────────────────────────────────────────────
 
 /**
@@ -291,6 +323,73 @@ export function preferenceRenewalHeaders(input: {
   renew(HQ_THEME_COOKIE, readThemeCookie(input.cookie))
   renew(HQ_LANG_COOKIE, readLangCookie(input.cookie, input.supported))
   return out
+}
+
+/** What the server helpers need from a request (`Request`, `NextRequest`). */
+export interface RequestLike {
+  method: string
+  url: string | URL
+  headers: HeadersLike
+}
+
+function requestUrl(request: RequestLike): URL | null {
+  try {
+    return new URL(String(request.url))
+  } catch {
+    return null
+  }
+}
+
+function firstValue(v: string | null): string | null {
+  if (v === null) return null
+  const first = v.split(",")[0].trim()
+  return first === "" ? null : first
+}
+
+/**
+ * True for a request that loads a page: GET, outside `/api` and `/_next`,
+ * no prefetch headers (`Purpose` / `Sec-Purpose`), and `Sec-Fetch-Dest:
+ * document` — or, without that header, an `Accept` that includes
+ * `text/html`. Fetches, images, scripts, RSC and API calls are not.
+ */
+export function isDocumentNavigation(request: RequestLike): boolean {
+  if (String(request.method ?? "").toUpperCase() !== "GET") return false
+  const url = requestUrl(request)
+  if (!url) return false
+  const path = url.pathname
+  if (path === "/api" || path.startsWith("/api/") || path === "/_next" || path.startsWith("/_next/")) return false
+  const h = request.headers
+  for (const name of ["purpose", "sec-purpose", "x-purpose", "x-moz"]) {
+    if (/prefetch|prerender/i.test(headerValue(h, name) ?? "")) return false
+  }
+  // Next removes these before the middleware runs; checked anyway for other servers.
+  if (headerValue(h, "next-router-prefetch") !== null || headerValue(h, "rsc") !== null) return false
+  const dest = headerValue(h, "sec-fetch-dest")
+  if (dest !== null) return dest.trim().toLowerCase() === "document"
+  return /text\/html/i.test(headerValue(h, "accept") ?? "")
+}
+
+/**
+ * For each product's proxy / middleware: on a document navigation, the
+ * `Set-Cookie` headers that renew the valid `hq_theme` / `hq_lang`
+ * (`preferenceRenewalHeaders`); otherwise an empty list. The host is the
+ * public one — `X-Forwarded-Host` (first value), else `Host`, and only
+ * without both the URL's (behind `next start` the URL says `localhost`) —
+ * and https comes from `X-Forwarded-Proto` (first value), else the URL.
+ * The Domain rule is the usual exact one: a forged Host only changes the
+ * answer sent to whoever forged it.
+ */
+export function renewPreferenceCookies(
+  request: RequestLike,
+  options: { supported?: SupportedLanguages } = {}
+): string[] {
+  if (!isDocumentNavigation(request)) return []
+  const url = requestUrl(request)
+  const h = request.headers
+  const host = firstValue(headerValue(h, "x-forwarded-host")) ?? firstValue(headerValue(h, "host")) ?? url?.host ?? null
+  const proto = firstValue(headerValue(h, "x-forwarded-proto"))
+  const secure = proto !== null ? proto.toLowerCase() === "https" : url?.protocol === "https:"
+  return preferenceRenewalHeaders({ cookie: headerValue(h, "cookie"), host, secure, supported: options.supported })
 }
 
 function browserCookieOptions(): { host: string; secure: boolean } | null {
@@ -397,7 +496,9 @@ export function applyTheme(theme: HqTheme, root?: HTMLElement): void {
 export function applyLang(lang: string, root?: HTMLElement): void {
   try {
     const el = rootElement(root)
-    if (el && typeof lang === "string" && lang) el.lang = lang
+    if (!el || typeof lang !== "string" || !lang) return
+    if (el.lang !== lang) forgetLanguageNotice() // the product changed language: a later change elsewhere must be reported again
+    el.lang = lang
   } catch {
     // ignore
   }
@@ -432,14 +533,8 @@ export function getAppliedTheme(root?: HTMLElement): HqTheme | null {
 }
 
 const NOTIFIED_KEY = "hq-prefs-lang-notified"
-
-function sessionGet(key: string): string | null {
-  try {
-    return typeof sessionStorage === "undefined" ? null : sessionStorage.getItem(key)
-  } catch {
-    return null
-  }
-}
+let memoryNotified: string | null = null
+let noticeEpoch = 0
 
 function sessionSet(key: string, value: string | null): void {
   try {
@@ -451,6 +546,28 @@ function sessionSet(key: string, value: string | null): void {
   }
 }
 
+/** Last language reported: sessionStorage when usable, else this page's memory. */
+function noticeGet(): string | null {
+  try {
+    if (typeof sessionStorage !== "undefined") return sessionStorage.getItem(NOTIFIED_KEY)
+  } catch {
+    // blocked storage
+  }
+  return memoryNotified
+}
+
+/**
+ * Browser only: forgets the last language reported by `startPreferencesSync`
+ * and makes every running sync look again on the next return. Called by
+ * `applyLang` when `<html lang>` changes and by the shared selector after a
+ * choice; a product that changes language some other way calls it too.
+ */
+export function forgetLanguageNotice(): void {
+  memoryNotified = null
+  noticeEpoch++
+  sessionSet(NOTIFIED_KEY, null)
+}
+
 /**
  * Browser only. When the tab comes back (`visibilitychange` → visible,
  * `focus`, or `pageshow` from the back/forward cache) re-reads the cookies:
@@ -460,7 +577,9 @@ function sessionSet(key: string, value: string | null): void {
  * last value reported is remembered (sessionStorage), so a product whose
  * server ignores the cookie does not reload on every return. Without a
  * known painted language (`getLang` absent or empty) it never reports. One
- * return fires several events; only the first acts. Returns a cleanup.
+ * return fires several events; only the first acts. A choice made on this
+ * page (`setTheme`, the shared selector, `applyLang` with a new language)
+ * never hides the next change made elsewhere. Returns a cleanup.
  */
 export function startPreferencesSync(options: {
   getLang?: () => string | null | undefined
@@ -468,16 +587,22 @@ export function startPreferencesSync(options: {
   supported?: SupportedLanguages
 }): () => void {
   if (typeof document === "undefined" || typeof window === "undefined") return () => {}
-  let lastSeen: string | null | undefined
-  let memoryNotified: string | null = null
+  // What was last looked at: both cookies, what the page paints (theme and
+  // language) and the notice epoch. Saved as it should be AFTER acting, so a
+  // choice made on this page (cookie and paint change with no event) never
+  // leaves a stale copy that hides the next change made elsewhere.
+  let lastSeen: string | undefined
+  const state = (themeCookie: string | null, langCookie: string | null, painted: string | null | undefined) =>
+    `${themeCookie}|${getAppliedTheme()}|${langCookie}|${painted ?? ""}|${noticeEpoch}`
   const check = () => {
     const cookies = documentCookie()
-    const snapshot = `${readCookie(cookies, HQ_THEME_COOKIE)}|${readCookie(cookies, HQ_LANG_COOKIE)}`
-    if (snapshot === lastSeen) return
-    lastSeen = snapshot
-    applyTheme(getBrowserTheme())
-    if (!options.onLangChange) return
+    const themeCookie = readCookie(cookies, HQ_THEME_COOKIE)
+    const langCookie = readCookie(cookies, HQ_LANG_COOKIE)
     const painted = options.getLang?.()
+    if (state(themeCookie, langCookie, painted) === lastSeen) return
+    applyTheme(getBrowserTheme())
+    lastSeen = state(themeCookie, langCookie, painted)
+    if (!options.onLangChange) return
     const lang = readLangCookie(cookies, options.supported)
     if (!painted || !lang) return
     if (lang === painted) {
@@ -485,10 +610,11 @@ export function startPreferencesSync(options: {
       sessionSet(NOTIFIED_KEY, null)
       return
     }
-    const notified = sessionGet(NOTIFIED_KEY) ?? memoryNotified
+    const notified = noticeGet()
     if (notified === lang) return
     memoryNotified = lang
     sessionSet(NOTIFIED_KEY, lang)
+    lastSeen = state(themeCookie, langCookie, lang) // expected once the product follows
     options.onLangChange(lang)
   }
   const onVisible = () => {

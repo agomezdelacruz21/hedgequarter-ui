@@ -8,6 +8,7 @@ import { ChevronDownIcon, DarkModeIcon, LanguageIcon, LightModeIcon, SelectedIco
 import {
   HQ_LANGUAGES,
   PREFERENCES_LABELS,
+  forgetLanguageNotice,
   getAppliedTheme,
   setTheme,
   startPreferencesSync,
@@ -54,6 +55,7 @@ export function chooseLanguage(
 ): boolean {
   if (next === options.current) return false
   if (!writeLangCookie(next, options.languages ?? HQ_LANGUAGES)) return false
+  forgetLanguageNotice() // the next change made in another product must be reported again
   if (options.onLanguageChange) options.onLanguageChange(next)
   else if (typeof window !== "undefined") window.location.reload()
   return true
