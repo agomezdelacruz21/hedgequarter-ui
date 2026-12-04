@@ -148,18 +148,18 @@ export function AuthErrorScreen({
         </div>
 
         <section aria-labelledby="hq-auth-error-title" className="border border-border bg-card px-6 py-7 text-card-foreground sm:p-8">
-          <h1 id="hq-auth-error-title" className="mb-2 text-lg font-medium tracking-[-0.01em]">
+          <h1 id="hq-auth-error-title" className="mb-2 text-lg leading-[normal] font-medium tracking-[-0.01em]">
             {fill(copy.title)}
           </h1>
           <p className="mb-6 text-sm leading-normal text-muted-foreground">{fill(copy.text)}</p>
           {shownCode && (
-            <p className="mb-4 font-mono text-xs tracking-[0.02em] break-all text-muted-foreground">
+            <p className="mb-4 font-mono text-xs tracking-[0.02em] break-all text-muted-foreground/70">
               {l.code}: {shownCode}
             </p>
           )}
           <a
             href={retry}
-            className="mt-2 block w-full bg-primary py-3 text-center text-sm font-medium text-primary-foreground no-underline hover:opacity-85 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card focus-visible:outline-none"
+            className="mt-2 block w-full bg-primary py-3 text-center text-sm leading-[normal] font-medium text-primary-foreground no-underline hover:opacity-85 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card focus-visible:outline-none"
           >
             {l.retry}
           </a>
@@ -181,7 +181,7 @@ export function AuthErrorScreen({
           languages={languages}
           onLanguageChange={onLanguageChange}
         />
-        <p className="mt-4 text-center text-[11px] text-muted-foreground opacity-70">{l.footer}</p>
+        <p className="mt-4 text-center text-[11px] text-muted-foreground/50">{l.footer}</p>
       </div>
     </main>
   )

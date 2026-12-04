@@ -233,6 +233,81 @@ https from `X-Forwarded-Proto`, else the URL.
 Accessible labels ship in es / en (`PREFERENCES_LABELS`, in the plain
 module), chosen by `lang`. `HQ_MIGRATED_KEY` = `"hq-prefs-migrated"`.
 
+## Entry and error screen (since 0.5.0)
+
+Plan `logins-homogeneos.md`, fase 2: products have no front page with a
+button any more.
+
+**The entry without a local session** starts the sign-in flow straight
+away (the product's `/auth/launch` → HQ Auth `/auth/authorize`). HQ Auth
+signs in silently when there is a central session and shows its form when
+there is not. Keep the deep link: pass `safeNextPath(next)` on, and back
+from the callback send the person to it.
+
+- `signed_out=1` on the entry (sign-out ends there): if
+  `signedOutNotice(searchParams)`, add `hq_notice=signed_out` to the
+  `/auth/authorize` request; HQ Auth shows «Has cerrado sesión» above the
+  form. Any other value is ignored.
+- `?error=` on the entry (the callback failed, HQ Auth said no) or HQ Auth
+  not answering in time: **do not start the flow**; paint
+  `<AuthErrorScreen>` instead. That screen never redirects or retries on
+  its own (no timer, no meta refresh, no client redirect): that is what
+  keeps a failing sign-in from looping. «Reintentar» is a plain link the
+  person clicks.
+
+```tsx
+// app/page.tsx (the product's entry, server component)
+import { headers } from "next/headers"
+import { redirect } from "next/navigation"
+import { AuthErrorScreen, authErrorKind, getServerPreferencesFromHeaders, safeNextPath, signedOutNotice } from "@hedgequarter/ui"
+
+export default async function Entry({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const params = await searchParams
+  const next = safeNextPath(params.next, "/dashboard")
+  const kind = authErrorKind(params.error)
+  if (kind) {
+    const { lang, theme } = getServerPreferencesFromHeaders(await headers())
+    return (
+      <AuthErrorScreen product="Ledger" lang={lang} initialTheme={theme} kind={kind}
+        code={typeof params.error === "string" ? params.error : null}
+        retryHref={`/auth/launch?next=${encodeURIComponent(next)}`}
+        secondaryHref={kind === "denied" ? "/auth/launch?prompt=select_account" : null} />
+    )
+  }
+  // (a product with a local session goes straight to `next` before this)
+  const launch = new URLSearchParams({ next })
+  if (signedOutNotice(params)) launch.set("hq_notice", "signed_out")
+  redirect(`/auth/launch?${launch}`)
+}
+```
+
+`AuthErrorScreen` props:
+
+| Prop | |
+|---|---|
+| `product` | Name as shown: «Ledger.» + «by hedgequarter», as on HQ Auth's form. |
+| `lang`, `initialTheme?` | From `getServerPreferencesFromHeaders`. The shared selector (`PreferencesControls variant="form"`) sits under the card. |
+| `kind` | `failed` (could not sign in), `unavailable` (the sign-in service does not answer), `denied` (this account cannot open this product). Texts in es / en inside the library (`AUTH_ERROR_LABELS`). |
+| `code?` | The `?error=` code, shown in mono for support («Código: callback_failed»), only if it looks like a code (letters, digits, `_ . : -`, ≤ 64): free text from a link is never painted. |
+| `retryHref` | Where «Reintentar» goes (normally the product's `/auth/launch?next=…`). A path starting with one `/` or an http(s) URL; anything else becomes `/`. |
+| `secondaryHref?`, `secondary?` | Second link under the button, meant for `denied`: «Entrar con otra cuenta» (`"other-account"`, default; e.g. `/auth/launch?prompt=select_account`) or «Todas las plataformas» (`"platforms"`; HQ Auth's home). |
+| `languages?`, `onLanguageChange?` | As in `PreferencesControls`; `onLanguageChange` only from a client component (a function cannot cross from the server). |
+
+It is a server component (no `"use client"`; only the selector inside
+runs on the client), uses the semantic tokens only (`bg-background`,
+`bg-card`, `border-border`, `bg-primary`, `text-muted-foreground`, the dot
+in `text-sidebar-primary`) and fills the viewport (`min-h-svh`). The card
+takes each product's own `--card`.
+
+Helpers (plain module `@hedgequarter/ui/src/auth-entry`, no React, no `next`):
+
+| Export | |
+|---|---|
+| `authErrorKind(code)` | `"denied"` for `access_denied` / `AccessDenied`; `"unavailable"` for `unavailable`, `temporarily_unavailable`, `server_error`, `timeout`; `"failed"` for anything else (OIDC `login_required`, `interaction_required`, `account_selection_required`, …; the products' `state`, `exchange`, `token`, `oidc`, `session_ended`, `signin_failed`, `callback_failed`; Auth.js `Configuration`, `OAuthCallbackError`, `CredentialsSignin`, …; unknown); `null` when there is no code. Exact match. |
+| `safeNextPath(value, fallback = "/", { blocked? })` | The "where to go after signing in" on this site, or `fallback`: one leading `/`, no `//`, `/\`, backslash, control character or scheme, ≤ 2048, checked again after URL normalisation; never under `/api`, `/auth` or `/login` (`DEFAULT_BLOCKED_NEXT_PATHS`; going back to the sign-in routes would loop). Replaces each product's `safeLocalPath`. |
+| `signedOutNotice(searchParams)` | `true` only for exactly one `signed_out=1` (`URLSearchParams`, query string or Next's `searchParams` object). |
+| `SIGNED_OUT_PARAM`, `HQ_NOTICE_PARAM`, `HQ_NOTICE_SIGNED_OUT` | `"signed_out"`, `"hq_notice"`, `"signed_out"`. |
+
 ## Tests
 
 `npm test` (Node's built-in runner, Node >= 22.18). The pure logic
