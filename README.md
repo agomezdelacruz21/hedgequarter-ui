@@ -95,10 +95,13 @@ Notes for whoever implements it by hand:
 
 1. `globals.css` must have `@custom-variant dark (&:is(.dark *));` and its
    dark tokens under `.dark` (Tailwind v4). No `data-theme`, no next-themes.
-2. Root layout (server component): read the cookies, render `<html>` with
-   them, inline the boot script in `<head>` with the product's old keys.
-3. Proxy / middleware: renew the valid cookies on document navigations
-   (`preferenceRenewalHeaders`).
+2. Root layout (server component): read the preferences from the raw
+   request headers (`getServerPreferencesFromHeaders(await headers())`),
+   render `<html>` with them, inline the boot script in `<head>` with the
+   product's old keys.
+3. Proxy / middleware: append `renewPreferenceCookies(request)` to the
+   response. It decides what a document navigation is and which host and
+   scheme the browser used; do not rewrite that in the product.
 4. Put `<PreferencesControls>` at the foot of the sidebar (and of any
    sign-in form) and `<PreferencesSync>` once per page.
 5. Drop the product's own theme/language storage (localStorage keys,
@@ -108,8 +111,8 @@ Notes for whoever implements it by hand:
 
 ```tsx
 // app/layout.tsx (server)
-import { cookies, headers } from "next/headers"
-import { getServerPreferences, hqPreferencesScript } from "@hedgequarter/ui"
+import { headers } from "next/headers"
+import { getServerPreferencesFromHeaders, hqPreferencesScript } from "@hedgequarter/ui"
 
 const bootScript = hqPreferencesScript({
   legacyThemeKeys: ["ledger-theme"],   // old localStorage key(s) of THIS product
@@ -117,10 +120,8 @@ const bootScript = hqPreferencesScript({
 })
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
-  const { theme, lang } = getServerPreferences({
-    cookie: (await cookies()).toString(),
-    acceptLanguage: (await headers()).get("accept-language"),
-  })
+  // raw Cookie header: cookies().toString() decodes %xx and the contract takes the value as it is
+  const { theme, lang } = getServerPreferencesFromHeaders(await headers())
   return (
     <html lang={lang} className={theme === "dark" ? "dark" : undefined}
           style={theme ? { colorScheme: theme } : undefined} suppressHydrationWarning>
@@ -137,36 +138,38 @@ import { PreferencesControls, PreferencesSync } from "@hedgequarter/ui"
 ```
 
 ```ts
-// middleware.ts (or the product's proxy): renew hq_theme / hq_lang for a year
+// proxy.ts (Next 16) or middleware.ts: renew hq_theme / hq_lang for a year
 import { NextResponse, type NextRequest } from "next/server"
-import { preferenceRenewalHeaders } from "@hedgequarter/ui/src/preferences" // plain module: no React in the middleware bundle
+import { renewPreferenceCookies } from "@hedgequarter/ui/src/preferences" // plain module: no React in this bundle
 
-export function middleware(request: NextRequest) {
-  const response = NextResponse.next()
-  const dest = request.headers.get("sec-fetch-dest")
-  const isDocument =
-    request.method === "GET" &&
-    !request.nextUrl.pathname.startsWith("/api") &&
-    (dest ? dest === "document" : (request.headers.get("accept") ?? "").includes("text/html"))
-  if (isDocument) {
-    for (const header of preferenceRenewalHeaders({
-      cookie: request.headers.get("cookie"),
-      host: request.nextUrl.hostname,
-      secure: request.nextUrl.protocol === "https:",
-    })) response.headers.append("Set-Cookie", header)
-  }
+export function proxy(request: NextRequest) {   // `middleware` before Next 16
+  const response = NextResponse.next()           // or the product's own redirect / rewrite
+  for (const header of renewPreferenceCookies(request)) response.headers.append("Set-Cookie", header)
   return response
 }
 ```
 
-- **Renewal, only on document navigations** (not `/api`, not `_next`
-  assets, not prefetches of data): Safari keeps cookies written from
+Do not pass `request.nextUrl.hostname` / `protocol` to
+`preferenceRenewalHeaders` by hand: behind `next start` the URL says
+`localhost` even when the browser asked for `trace.hedgequarter.com`, the
+cookie would be renewed without `Domain` and that host-only copy would beat
+the shared one. `renewPreferenceCookies` takes the host from
+`X-Forwarded-Host` (first value), else `Host`, and only then the URL, and
+https from `X-Forwarded-Proto`, else the URL.
+
+- **Renewal, only on document navigations** (`isDocumentNavigation`: GET,
+  not under `/api` or `/_next`, no `Purpose` / `Sec-Purpose` prefetch
+  header, and `Sec-Fetch-Dest: document` or, without it, an `Accept` with
+  `text/html`): Safari keeps cookies written from
   JavaScript for 7 days; the server's `Set-Cookie` gives them a year again.
   It renews only valid cookies, with the same value; nothing when there is
   none. With two copies on a hedgequarter host it also expires the
   host-only one. If the product already builds its own response in the
   middleware (redirects, rewrites), append the headers to that response.
   The browser never renews on its own.
+- **Read the raw `Cookie` header** on the server (`headers().get("cookie")`
+  or `getServerPreferencesFromHeaders`), never `cookies().toString()`: Next
+  decodes `%xx` when it serializes (`hq_lang=%65s` would read as `es`).
 - `theme` from `getServerPreferences` is `null` when there is no valid
   cookie: only the browser knows the OS setting, so the script decides and
   `<html>` needs `suppressHydrationWarning`. Pass the same value as
@@ -184,12 +187,17 @@ export function middleware(request: NextRequest) {
   `onLanguageChange`.
 - **Products that translate on the client** (Grid, Trace): read the
   language with `getBrowserLanguage()`, switch in `onLanguageChange`
-  instead of reloading, and call `applyLang(lang)` to keep `<html lang>`
-  right.
+  instead of reloading, and call `applyLang(lang)` whenever the language
+  shown changes: it keeps `<html lang>` right and tells the sync, so a
+  later change made in another product is followed again. A product that
+  changes language without `applyLang` nor the shared selector calls
+  `forgetLanguageNotice()`.
 - `<PreferencesSync>` re-applies the theme and calls `onLanguageChange` when
   `hq_lang` changed elsewhere (`visibilitychange`, `focus`, `pageshow` from
   the back/forward cache; one return acts once). It reports each value once
-  per tab (remembered in sessionStorage) and never without `lang`. Without
+  per tab (remembered in sessionStorage) and never without `lang`; a
+  choice made on the page (`setTheme`, the selector, `applyLang`) re-arms
+  it, so the next change made elsewhere is followed too. Without
   `onLanguageChange` it syncs only the theme (the boot script also does
   that by itself).
 - With cookies blocked, the theme picked on the page holds until the page is
@@ -207,12 +215,15 @@ export function middleware(request: NextRequest) {
 | Export | What it does |
 |---|---|
 | `hqPreferencesScript({ legacyThemeKeys?, legacyLangKeys?, legacyLangCookies?, supported? })` | Boot script text for `<head>`. Moves an old value to the cookie once; applies the theme; re-applies on tab return and OS change. Safe with blocked cookies/storage. |
-| `getServerPreferences({ cookie, acceptLanguage, supported? })` | `{ theme: HqTheme \| null, lang, langFromCookie }` from request headers. |
+| `getServerPreferencesFromHeaders(headers, { supported? })` | `{ theme: HqTheme \| null, lang, langFromCookie }` from the raw `Cookie` and `Accept-Language` of anything with `get()` (`await headers()`, `request.headers`). |
+| `getServerPreferences({ cookie, acceptLanguage, supported? })` | The same from the two header strings. |
 | `resolveTheme({ cookie, prefersLight })`, `resolveLanguage({ cookie, accepted, supported? })` | The contract's fallbacks, pure. |
 | `readThemeCookie(cookies)`, `readLangCookie(cookies, supported?)`, `readCookie` (last copy, raw), `countCookie`, `parseTheme`, `parseLang`, `parseAcceptLanguage`, `matchLanguage`, `languageCodes` | Read/validate. |
-| `preferenceRenewalHeaders({ cookie, host, secure, supported? })` | `Set-Cookie` values that renew the valid `hq_theme` / `hq_lang` of a request (middleware, document navigations only). |
+| `renewPreferenceCookies(request, { supported? })` | For the proxy / middleware: on a document navigation, the `Set-Cookie` values that renew the valid `hq_theme` / `hq_lang` (public host and scheme from the forwarding headers); otherwise `[]`. `request`: anything with `method`, `url` and `headers.get()`; no dependency on `next`. |
+| `isDocumentNavigation(request)` | The rule above, alone. |
+| `preferenceRenewalHeaders({ cookie, host, secure, supported? })` | The same renewal from values you already have (no navigation check). |
 | `cookieDomainFor(host)`, `serializePreferenceCookie(name, value, { host, secure })`, `expireHostOnlyCookie(name, { secure })` | The Domain rule and the full cookie strings (also for `Set-Cookie`). |
-| `setTheme(theme)`, `writeThemeCookie`, `writeLangCookie`, `applyTheme`, `applyLang`, `getBrowserTheme`, `getBrowserLanguage`, `startPreferencesSync` | Browser helpers; never throw. `setTheme` and the writers return whether the cookie stuck. |
+| `setTheme(theme)`, `writeThemeCookie`, `writeLangCookie`, `applyTheme`, `applyLang`, `getBrowserTheme`, `getBrowserLanguage`, `startPreferencesSync`, `forgetLanguageNotice` | Browser helpers; never throw. `setTheme` and the writers return whether the cookie stuck. |
 | `chooseTheme(theme, onThemeChange?)`, `chooseLanguage(lang, { current, languages, onLanguageChange })` | What the selector's clicks do, for hosts with their own UI. |
 | `<PreferencesControls lang initialTheme? variant="form"\|"sidebar" collapsed? languages? onLanguageChange? onThemeChange? />` | Both selectors, as in the mockup. |
 | `<ThemeToggle>`, `<LanguageSelect value direction?="down"\|"up"\|"right" iconOnly?>` | The two pieces alone. |
