@@ -59,6 +59,25 @@ test("safeNextPath: never back to the API or the sign-in routes (a loop); config
   assert.equal(safeNextPath("/auth/launch", "/home", { blocked: [] }), "/auth/launch")
 })
 
+test("safeNextPath: percent-encoded tricks are checked decoded too (0.5.1)", () => {
+  const traps = [
+    "/%2f%2fevil.com", "/%2F%2Fevil.com", "/%5cevil.com", "/%5Cevil.com", "/%6cogin", "/%61pi/auth/login",
+    "/%61uth/launch", "/x/..%2f%2fevil.com", "/%0a/evil.com", "/%00",
+    // Double (and triple) encoding is refused as well, not passed on as a "harmless" local path.
+    "/%252f%252fevil.com", "/%255cevil.com", "/%256cogin", "/%25252f%25252fevil.com",
+  ]
+  for (const t of traps) assert.equal(safeNextPath(t, "/home"), "/home", t)
+})
+
+test("safeNextPath: ordinary encoded paths still survive, untouched", () => {
+  assert.equal(safeNextPath("/reports/caf%C3%A9"), "/reports/caf%C3%A9")
+  assert.equal(safeNextPath("/search/a%20b?q=%2f%2fx"), "/search/a%20b?q=%2f%2fx", "the query is not the path")
+  assert.equal(safeNextPath("/files/a%2Fb"), "/files/a%2Fb", "an encoded slash inside the path is fine")
+  assert.equal(safeNextPath("/x/%zz/%"), "/x/%zz/%", "invalid sequences do not throw")
+  assert.equal(safeNextPath("/x/%C3"), "/x/%C3", "half a UTF-8 character does not throw")
+  assert.equal(safeNextPath("/%6cogin", "/home", { blocked: [] }), "/%6cogin", "blocked list still configurable")
+})
+
 test("signedOutNotice: true only for exactly signed_out=1", () => {
   assert.equal(signedOutNotice(new URLSearchParams("signed_out=1")), true)
   assert.equal(signedOutNotice("?signed_out=1&next=/x"), true)

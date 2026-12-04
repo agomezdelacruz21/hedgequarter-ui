@@ -62,7 +62,10 @@ export const DEFAULT_BLOCKED_NEXT_PATHS: readonly string[] = ["/api", "/auth", "
  * at most 2048 characters. The path is also checked after URL
  * normalisation (`/.//evil.com` and `/%2e//evil.com` become `//evil.com`),
  * and paths under `blocked` (default `DEFAULT_BLOCKED_NEXT_PATHS`) give
- * the fallback. Query and fragment are kept. An array (a repeated query
+ * the fallback. All of it is checked again on the percent-decoded path
+ * (since 0.5.1: `/%2f%2fevil.com`, `/%5cevil.com`, `/%6cogin`,
+ * `/%61pi/auth/login` give the fallback), decoding up to three times, so
+ * double encoding (`/%252f%252fevil.com`) is refused as well. Query and fragment are kept. An array (a repeated query
  * parameter) uses its first value.
  */
 export function safeNextPath(
@@ -77,23 +80,63 @@ export function safeNextPath(
   if (!v.startsWith("/") || v.startsWith("//") || v.startsWith("/\\")) return fallback
   // Control characters are dropped by URL parsers ("/\t/evil.com" → "//evil.com");
   // a backslash reads as a slash. A real path needs neither.
-  if (/[\u0000-\u001f\u007f\\]/.test(v)) return fallback
-  let parsed: URL
-  try {
-    parsed = new URL(v, "https://local.invalid")
-  } catch {
-    return fallback
-  }
-  if (parsed.origin !== "https://local.invalid") return fallback
-  if (parsed.pathname.startsWith("//")) return fallback
-  const path = parsed.pathname.replace(/\/+$/, "") || "/"
-  for (const b of options.blocked ?? DEFAULT_BLOCKED_NEXT_PATHS) {
-    const p = b.replace(/\/+$/, "")
-    if (p && (path === p || path.startsWith(p + "/"))) return fallback
+  if (UNSAFE_CHARS.test(v)) return fallback
+  const blocked = options.blocked ?? DEFAULT_BLOCKED_NEXT_PATHS
+  const parsed = parseLocal(v)
+  if (parsed === null || !pathIsSafe(parsed.pathname, blocked)) return fallback
+  // The same rules on the decoded path: "/%2f%2fevil.com", "/%5cevil.com",
+  // "/%6cogin" or "/%61pi/x" must not slip past them just because they
+  // are percent-encoded (a server or proxy may decode before routing).
+  // Decoded again while it keeps changing (at most 3 times), so a
+  // double-encoded "/%252f%252fevil.com" is refused too.
+  let encoded = parsed.pathname
+  for (let i = 0; i < MAX_DECODE_PASSES; i++) {
+    const decoded = decodePercentOnce(encoded)
+    if (decoded === encoded) break
+    if (!decoded.startsWith("/") || decoded.startsWith("//") || UNSAFE_CHARS.test(decoded)) return fallback
+    const again = parseLocal(decoded)
+    if (again === null || !pathIsSafe(again.pathname, blocked)) return fallback
+    encoded = decoded
   }
   const out = `${parsed.pathname}${parsed.search}${parsed.hash}`
-  if (out.startsWith("//") || /[\u0000-\u001f\u007f\\]/.test(out)) return fallback
+  if (out.startsWith("//") || UNSAFE_CHARS.test(out)) return fallback
   return out
+}
+
+const LOCAL_BASE = "https://local.invalid"
+const UNSAFE_CHARS = /[\u0000-\u001f\u007f\\]/
+const MAX_DECODE_PASSES = 3
+
+/** `value` resolved against a dummy origin, or null if it leaves it. */
+function parseLocal(value: string): URL | null {
+  let parsed: URL
+  try {
+    parsed = new URL(value, LOCAL_BASE)
+  } catch {
+    return null
+  }
+  return parsed.origin === LOCAL_BASE ? parsed : null
+}
+
+/** No leading `//`, backslash or control character; not under `blocked`. */
+function pathIsSafe(pathname: string, blocked: readonly string[]): boolean {
+  if (pathname.startsWith("//") || UNSAFE_CHARS.test(pathname)) return false
+  const path = pathname.replace(/\/+$/, "") || "/"
+  for (const b of blocked) {
+    const p = b.replace(/\/+$/, "")
+    if (p && (path === p || path.startsWith(p + "/"))) return false
+  }
+  return true
+}
+
+/**
+ * One pass of `%xx` decoding, byte by byte (each byte becomes the char of
+ * the same code). Never throws: an invalid sequence ("%zz", a lone "%" or
+ * half a UTF-8 character) stays as it is. Only used to check the path, so
+ * non-ASCII bytes need not become real characters.
+ */
+function decodePercentOnce(value: string): string {
+  return value.replace(/%([0-9a-fA-F]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
 }
 
 /** Query parameter the product's entry receives after sign-out. */
