@@ -7,12 +7,14 @@ import { cn } from "./utils"
 import { ChevronDownIcon, DarkModeIcon, LanguageIcon, LightModeIcon, SelectedIcon } from "./icons"
 import {
   HQ_LANGUAGES,
+  PREFERENCES_LABELS,
   getAppliedTheme,
   setTheme,
   startPreferencesSync,
   writeLangCookie,
   type HqLanguage,
   type HqTheme,
+  type PreferencesLabels,
 } from "./preferences"
 
 /**
@@ -26,24 +28,36 @@ import {
  * `dark` class on <html>, which the boot script set before the first paint.
  */
 
-export interface PreferencesLabels {
-  theme: string
-  light: string
-  dark: string
-  language: string
-}
-
-/** Accessible labels, by the language being shown. */
-export const PREFERENCES_LABELS: Record<"es" | "en", PreferencesLabels> = {
-  es: { theme: "Tema", light: "Tema claro", dark: "Tema oscuro", language: "Idioma" },
-  en: { theme: "Theme", light: "Light theme", dark: "Dark theme", language: "Language" },
-}
-
 function labelsFor(lang: string | undefined, overrides?: Partial<PreferencesLabels>): PreferencesLabels {
   return { ...(lang === "es" ? PREFERENCES_LABELS.es : PREFERENCES_LABELS.en), ...overrides }
 }
 
 export type PreferencesVariant = "form" | "sidebar"
+
+/**
+ * What a click on a theme button does: store and paint the theme (it holds
+ * for this page even if cookies are blocked), then tell the host.
+ */
+export function chooseTheme(theme: HqTheme, onThemeChange?: (theme: HqTheme) => void): void {
+  setTheme(theme)
+  onThemeChange?.(theme)
+}
+
+/**
+ * What picking a language does: write `hq_lang`; only if it stuck, tell the
+ * host (`onLanguageChange`) or, without one, reload the page. Returns
+ * whether it was stored. Nothing happens for the current language.
+ */
+export function chooseLanguage(
+  next: string,
+  options: { current?: string; languages?: readonly HqLanguage[]; onLanguageChange?: (lang: string) => void } = {}
+): boolean {
+  if (next === options.current) return false
+  if (!writeLangCookie(next, options.languages ?? HQ_LANGUAGES)) return false
+  if (options.onLanguageChange) options.onLanguageChange(next)
+  else if (typeof window !== "undefined") window.location.reload()
+  return true
+}
 
 // ── Theme ───────────────────────────────────────────────────────────────
 
@@ -91,10 +105,7 @@ export function ThemeToggle({
   const theme = useHqTheme(initialTheme)
   const sidebar = variant === "sidebar"
 
-  const pick = (next: HqTheme) => {
-    setTheme(next)
-    onThemeChange?.(next)
-  }
+  const pick = (next: HqTheme) => chooseTheme(next, onThemeChange)
 
   const button = (value: HqTheme, label: string, Icon: typeof LightModeIcon) => {
     const on = theme === value
@@ -147,7 +158,8 @@ export interface LanguageSelectProps {
   languages?: readonly HqLanguage[]
   /**
    * Called after `hq_lang` is written. Default: reload the page, so a
-   * server-rendered product picks the new language up.
+   * server-rendered product picks the new language up. If the cookie could
+   * not be stored (cookies blocked) neither happens.
    */
   onLanguageChange?: (lang: string) => void
   variant?: PreferencesVariant
@@ -178,10 +190,7 @@ export function LanguageSelect({
   const accessible = `${text.language}: ${currentLabel}`
 
   const change = (next: string) => {
-    if (next === value) return
-    writeLangCookie(next, languages)
-    if (onLanguageChange) onLanguageChange(next)
-    else if (typeof window !== "undefined") window.location.reload()
+    chooseLanguage(next, { current: value, languages, onLanguageChange })
   }
 
   return (
@@ -219,7 +228,7 @@ export function LanguageSelect({
           align={dir === "down" ? "end" : dir === "right" ? "end" : "start"}
           sideOffset={4}
           collisionPadding={8}
-          className="z-50 min-w-[150px] border border-border bg-popover py-1 text-popover-foreground"
+          className="z-50 max-h-[min(16rem,var(--radix-select-content-available-height))] min-w-[150px] border border-border bg-popover py-1 text-popover-foreground"
         >
           <SelectPrimitive.Viewport>
             {languages.map((l) => (
@@ -317,12 +326,13 @@ export function PreferencesControls({
 // ── Sync when the tab comes back ────────────────────────────────────────
 
 export interface PreferencesSyncProps {
-  /** The language the product is showing now. */
+  /** The language the product is showing now. Without it no language
+   *  change is reported. */
   lang?: string
   /**
    * Called when `hq_lang` changed elsewhere (another product, another tab)
-   * to a valid language other than `lang`. Without it only the theme is
-   * synced. A server-rendered product usually reloads here.
+   * to a valid language other than `lang`, once per value. Without it only
+   * the theme is synced. A server-rendered product usually reloads here.
    */
   onLanguageChange?: (lang: string) => void
   languages?: readonly HqLanguage[]
@@ -330,8 +340,8 @@ export interface PreferencesSyncProps {
 
 /**
  * Mount once per page (e.g. in the root layout): when the tab comes back it
- * re-applies the theme from the cookie and reports a language change.
- * Renders nothing.
+ * re-applies the theme from the cookie and reports a language change made
+ * elsewhere — once per value, and never without `lang`. Renders nothing.
  */
 export function usePreferencesSync({ lang, onLanguageChange, languages }: PreferencesSyncProps = {}): void {
   const latest = React.useRef({ lang, onLanguageChange })

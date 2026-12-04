@@ -96,7 +96,11 @@ export {
   HQ_DEFAULT_LANG,
   HQ_LANGUAGES,
   HQ_LANGUAGE_CODES,
+  HQ_MIGRATED_KEY,
+  PREFERENCES_LABELS,
+  languageCodes,
   readCookie,
+  countCookie,
   parseTheme,
   parseLang,
   readThemeCookie,
@@ -108,17 +112,20 @@ export {
   getServerPreferences,
   cookieDomainFor,
   serializePreferenceCookie,
+  expireHostOnlyCookie,
+  preferenceRenewalHeaders,
   writeThemeCookie,
   writeLangCookie,
   systemPrefersLight,
   getBrowserTheme,
   getBrowserLanguage,
   applyTheme,
+  applyLang,
   setTheme,
   getAppliedTheme,
   startPreferencesSync,
 } from "./preferences"
-export type { HqTheme, HqLanguage, SupportedLanguages } from "./preferences"
+export type { HqTheme, HqLanguage, SupportedLanguages, PreferencesLabels } from "./preferences"
 export { hqPreferencesScript } from "./preferences-script"
 export type { HqPreferencesScriptOptions } from "./preferences-script"
 export {
@@ -128,14 +135,14 @@ export {
   PreferencesSync,
   usePreferencesSync,
   useHqTheme,
-  PREFERENCES_LABELS,
+  chooseTheme,
+  chooseLanguage,
 } from "./preferences-controls"
 export type {
   ThemeToggleProps,
   LanguageSelectProps,
   PreferencesControlsProps,
   PreferencesSyncProps,
-  PreferencesLabels,
   PreferencesVariant,
 } from "./preferences-controls"
 

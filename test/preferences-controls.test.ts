@@ -1,13 +1,16 @@
-// Server render of the shared selector: what a server component sends
-// before hydration (pressed state only when the server knows the theme,
-// accessible labels in es / en, the three layouts).
+// The shared selector: what a server component sends before hydration
+// (pressed state only when the server knows the theme, accessible labels in
+// es / en, the three layouts), what a click does (on the fake browser), and
+// a static check of the source for hand-written colours.
 //   npm test   (needs `npm install`: react, react-dom, radix-ui, lucide-react)
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { createElement as h } from "react"
 import { renderToString } from "react-dom/server"
 
-import { LanguageSelect, PreferencesControls, ThemeToggle } from "../src/preferences-controls.tsx"
+import { LanguageSelect, PreferencesControls, ThemeToggle, chooseLanguage, chooseTheme } from "../src/preferences-controls.tsx"
+import { installFakeBrowser } from "./support/fake-browser.ts"
 
 const pressed = (html: string, option: "light" | "dark") => {
   const m = new RegExp(`<button[^>]*data-theme-option="${option}"[^>]*>`).exec(html)
@@ -36,14 +39,24 @@ test("ThemeToggle: theme unknown on the server (no cookie) → nothing pressed u
   assert.equal(pressed(html, "dark"), false)
 })
 
-test("ThemeToggle: only semantic tokens, sidebar tokens in the sidebar", () => {
-  const form = renderToString(h(ThemeToggle, { initialTheme: "dark" }))
-  assert.match(form, /border-border/)
-  assert.match(form, /bg-accent text-foreground/)
+test("ThemeToggle: sidebar variant uses the sidebar tokens", () => {
   const side = renderToString(h(ThemeToggle, { initialTheme: "dark", variant: "sidebar" }))
   assert.match(side, /border-sidebar-border/)
   assert.match(side, /bg-sidebar-accent/)
-  for (const html of [form, side]) assert.doesNotMatch(html, /#[0-9a-f]{3,6}\b|zinc-|gray-|neutral-/i)
+  const form = renderToString(h(ThemeToggle, { initialTheme: "dark" }))
+  assert.doesNotMatch(form, /sidebar-/)
+})
+
+test("source has no hand-written colours: semantic tokens only", () => {
+  const src = readFileSync(new URL("../src/preferences-controls.tsx", import.meta.url), "utf8")
+  assert.doesNotMatch(src, /#[0-9a-f]{3,8}\b/i, "hex colour")
+  assert.doesNotMatch(src, /\b(?:rgb|rgba|hsl|hsla|oklch)\(/i, "colour function")
+  assert.doesNotMatch(
+    src,
+    /\b(?:bg|text|border|ring|divide|fill|stroke)-(?:zinc|gray|slate|neutral|stone|black|white|red|fuchsia|pink|purple)(?:-|\b)/,
+    "palette colour"
+  )
+  assert.doesNotMatch(src, /-\[(?:#|rgb|hsl)/, "arbitrary colour value")
 })
 
 test("LanguageSelect: globe + current language + chevron, accessible name in that language", () => {
@@ -94,4 +107,77 @@ test("PreferencesControls: form, sidebar and collapsed sidebar layouts", () => {
   // collapsed means nothing on a form
   const formCollapsed = renderToString(h(PreferencesControls, { lang: "es", collapsed: true }))
   assert.doesNotMatch(formCollapsed, /data-collapsed/)
+})
+
+// ── What a click does (fake browser) ────────────────────────────────────
+
+test("chooseTheme: stores the cookie, paints <html> and tells the host", () => {
+  const b = installFakeBrowser({ hostname: "ledger.hedgequarter.com", protocol: "https:" })
+  try {
+    const seen: string[] = []
+    chooseTheme("light", (t) => seen.push(t))
+    assert.equal(b.jar.get("hq_theme"), "light")
+    assert.equal(b.root.classList.contains("dark"), false)
+    assert.equal(b.root.style.colorScheme, "light")
+    chooseTheme("dark", (t) => seen.push(t))
+    assert.equal(b.root.classList.contains("dark"), true)
+    assert.deepEqual(seen, ["light", "dark"])
+  } finally {
+    b.uninstall()
+  }
+})
+
+test("chooseLanguage: writes hq_lang, then calls the host (no reload)", () => {
+  const b = installFakeBrowser()
+  try {
+    const seen: string[] = []
+    assert.equal(chooseLanguage("en", { current: "es", onLanguageChange: (l) => seen.push(l) }), true)
+    assert.equal(b.jar.get("hq_lang"), "en")
+    assert.deepEqual(seen, ["en"])
+    assert.equal(b.location.reloads, 0)
+  } finally {
+    b.uninstall()
+  }
+})
+
+test("chooseLanguage without a callback reloads; the current language does nothing", () => {
+  const b = installFakeBrowser()
+  try {
+    assert.equal(chooseLanguage("es", { current: "es" }), false)
+    assert.equal(b.location.reloads, 0)
+    assert.equal(b.sets.length, 0)
+    assert.equal(chooseLanguage("en", { current: "es" }), true)
+    assert.equal(b.location.reloads, 1)
+  } finally {
+    b.uninstall()
+  }
+})
+
+test("chooseLanguage with blocked cookies: no callback, no reload", () => {
+  const b = installFakeBrowser({ cookiesBlocked: true })
+  try {
+    const seen: string[] = []
+    assert.equal(chooseLanguage("en", { current: "es", onLanguageChange: (l) => seen.push(l) }), false)
+    assert.equal(chooseLanguage("en", { current: "es" }), false)
+    assert.deepEqual(seen, [])
+    assert.equal(b.location.reloads, 0)
+  } finally {
+    b.uninstall()
+  }
+})
+
+test("chooseLanguage refuses a language outside the list", () => {
+  const b = installFakeBrowser()
+  try {
+    assert.equal(chooseLanguage("fr", { current: "es" }), false)
+    assert.equal(chooseLanguage("fr", { current: "es", languages: [{ code: "es", label: "Español" }, { code: "fr", label: "Français" }], onLanguageChange: () => {} }), true)
+    assert.equal(b.jar.get("hq_lang"), "fr")
+  } finally {
+    b.uninstall()
+  }
+})
+
+test("LanguageSelect: the list has a maximum height (scrolls with many languages)", () => {
+  const src = readFileSync(new URL("../src/preferences-controls.tsx", import.meta.url), "utf8")
+  assert.match(src, /max-h-\[min\(16rem,var\(--radix-select-content-available-height\)\)\]/)
 })
