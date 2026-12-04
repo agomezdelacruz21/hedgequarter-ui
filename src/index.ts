@@ -208,3 +208,19 @@ export {
 export type { AuthErrorKind } from "./auth-entry"
 export { AuthErrorScreen, AUTH_ERROR_LABELS, displayableErrorCode } from "./auth-error-screen"
 export type { AuthErrorScreenProps, AuthErrorLabels, AuthErrorCopy } from "./auth-error-screen"
+
+// Session watcher (logins homogéneos, fase 3f) — back-channel logout reaches open tabs
+export {
+  startSessionWatch,
+  checkSession,
+  signedOutEntryUrl,
+  sessionCheckPayload,
+  sessionCheckResponse,
+  SESSION_CHECK_HEADERS,
+  SESSION_CHECK_INTERVAL_MS,
+  SESSION_CHECK_TIMEOUT_MS,
+  SESSION_CHECK_MIN_GAP_MS,
+} from "./session-watch"
+export type { SessionCheckResult, SessionCheckBody, SessionWatchOptions } from "./session-watch"
+export { SessionWatch, useSessionWatch } from "./session-watch-client"
+export type { SessionWatchProps } from "./session-watch-client"

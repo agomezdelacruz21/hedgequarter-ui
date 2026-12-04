@@ -308,6 +308,76 @@ Helpers (plain module `@hedgequarter/ui/src/auth-entry`, no React, no `next`):
 | `signedOutNotice(searchParams)` | `true` only for exactly one `signed_out=1` (`URLSearchParams`, query string or Next's `searchParams` object). |
 | `SIGNED_OUT_PARAM`, `HQ_NOTICE_PARAM`, `HQ_NOTICE_SIGNED_OUT` | `"signed_out"`, `"hq_notice"`, `"signed_out"`. |
 
+## Session watcher (since 0.6.0)
+
+Plan `logins-homogeneos.md`, fase 3 (contract point 7). When a person
+signs out anywhere, HQ Auth tells each product server to server
+(back-channel logout) and the product treats that person's older sessions
+as dead. A tab that is already open learns it through this watcher.
+
+**What it does.** It asks the product's own check route:
+- when the tab comes back (`visibilitychange` to visible, `focus`, `pageshow`);
+- every 60 s while the tab is visible (no timer while hidden).
+
+There is never more than one request at a time, and triggers less than
+2 s apart make one request. The answers:
+- **401:** `location.replace(entry + ?signed_out=1)`, once, and the
+  watcher stops.
+- **2xx:** nothing happens.
+- **Anything else** (network error, 10 s timeout, 5xx, 429, 403, a
+  redirect): nothing happens either. The person is never sent out on a
+  doubt.
+
+It never starts a sign-in, never follows a redirect (`redirect: "manual"`)
+and never reads or writes a cookie. It does not ask on mount, because the
+page was just rendered with a live session.
+
+```tsx
+// app/(signed-in)/layout.tsx (or the client shell that knows there is a user)
+import { SessionWatch } from "@hedgequarter/ui"
+
+<SessionWatch checkUrl="/api/auth/session" entryUrl="/" />
+```
+
+| Prop | |
+|---|---|
+| `checkUrl` | The product's check route, same origin. Through a proxy or rewrite is fine. |
+| `entryUrl` | The product's entry. `signed_out=1` is added and its other query parameters are kept, so the entry shows «Has cerrado sesión» on HQ Auth's form (see `signedOutNotice`). |
+| `intervalMs?` | Default 60 000. |
+| `disabled?` | `true` while the page has no signed-in user. |
+| `onResult?` | Called with `"alive" \| "signed_out" \| "unknown"` after each check (optional). |
+
+`useSessionWatch(props)` does the same as a hook. Outside React, call
+`startSessionWatch({ checkUrl, entryUrl, … })`; it returns `stop()`.
+`onSignedOut(target)` replaces the default `location.replace`.
+
+**The check route** answers the same way in every product. It only reads
+the session (dead per contract point 6 = no session): it never refreshes
+it, extends it, revalidates it with HQ Auth or sets a cookie.
+
+| Session | Status | Body |
+|---|---|---|
+| Live | 200 | `{"session":"active"}` |
+| None, expired or dead | 401 | `{"session":"none"}` |
+
+Both answers carry `Content-Type: application/json` and
+`Cache-Control: no-store`. In a Next route handler:
+
+```ts
+// app/api/auth/session/route.ts
+import { sessionCheckResponse } from "@hedgequarter/ui/src/session-watch"
+
+export const dynamic = "force-dynamic"
+export async function GET() {
+  return sessionCheckResponse(await hasLiveSession())
+}
+```
+
+`sessionCheckPayload(alive)` gives `{ status, body }` for a framework
+without `Response`. `SESSION_CHECK_HEADERS` gives the headers. A Python
+backend sends the same status, body and headers. The plain module
+`@hedgequarter/ui/src/session-watch` has no React and no `next`.
+
 ## Tests
 
 `npm test` (Node's built-in runner, Node >= 22.18). The pure logic
