@@ -85,6 +85,60 @@ export type {
   ProductMenuEntry,
 } from "./product-menu"
 
+// Shared theme and language (logins homogéneos, fase 1a) — cookies hq_theme / hq_lang
+export {
+  HQ_THEME_COOKIE,
+  HQ_LANG_COOKIE,
+  HQ_PREFERENCE_MAX_AGE,
+  HQ_COOKIE_DOMAIN,
+  HQ_THEMES,
+  HQ_DEFAULT_THEME,
+  HQ_DEFAULT_LANG,
+  HQ_LANGUAGES,
+  HQ_LANGUAGE_CODES,
+  readCookie,
+  parseTheme,
+  parseLang,
+  readThemeCookie,
+  readLangCookie,
+  resolveTheme,
+  parseAcceptLanguage,
+  matchLanguage,
+  resolveLanguage,
+  getServerPreferences,
+  cookieDomainFor,
+  serializePreferenceCookie,
+  writeThemeCookie,
+  writeLangCookie,
+  systemPrefersLight,
+  getBrowserTheme,
+  getBrowserLanguage,
+  applyTheme,
+  setTheme,
+  getAppliedTheme,
+  startPreferencesSync,
+} from "./preferences"
+export type { HqTheme, HqLanguage, SupportedLanguages } from "./preferences"
+export { hqPreferencesScript } from "./preferences-script"
+export type { HqPreferencesScriptOptions } from "./preferences-script"
+export {
+  ThemeToggle,
+  LanguageSelect,
+  PreferencesControls,
+  PreferencesSync,
+  usePreferencesSync,
+  useHqTheme,
+  PREFERENCES_LABELS,
+} from "./preferences-controls"
+export type {
+  ThemeToggleProps,
+  LanguageSelectProps,
+  PreferencesControlsProps,
+  PreferencesSyncProps,
+  PreferencesLabels,
+  PreferencesVariant,
+} from "./preferences-controls"
+
 // Icon defaults — isolated in own module for Next.js 14 SWC compatibility
 export { ICON_DEFAULTS } from "./icon-defaults"
 // Icon components — explicit re-exports (export * breaks Next.js 14 SWC)
@@ -118,6 +172,7 @@ export {
   MenuIcon,
   CloseIcon,
   ChevronDownIcon,
+  SelectedIcon,
   ExternalLinkIcon,
   AllProductsIcon,
   SwitchFundIcon,

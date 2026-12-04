@@ -34,6 +34,8 @@ export { PanelLeftOpen as ExpandIcon } from "lucide-react"
 export { Menu as MenuIcon } from "lucide-react"
 export { X as CloseIcon } from "lucide-react"
 export { ChevronDown as ChevronDownIcon } from "lucide-react"
+// The chosen option in a list, e.g. the current language (0.4.0).
+export { Check as SelectedIcon } from "lucide-react"
 // Cross-product nav indicator. Renders the lucide ExternalLink glyph.
 // Convention: cross-product links use a smaller variant
 //   <ExternalLinkIcon {...ICON_DEFAULTS} className="w-3 h-3 opacity-60" />
