@@ -16,7 +16,15 @@
  *   Attributes: Path=/; Max-Age=31536000; SameSite=Lax; Secure on https; no
  *             HttpOnly. Domain=.hedgequarter.com when the host is
  *             hedgequarter.com or one of its subdomains; on any other host
- *             (localhost, previews) no Domain.
+ *             (localhost, previews, a host ending in a dot) no Domain.
+ *   Values are checked exactly as they come (no %-decoding, no unquoting,
+ *   case-sensitive). If a name appears twice, the LAST copy wins (what Next
+ *   and Starlette read); whoever writes on a hedgequarter host first expires
+ *   the host-only copy of the same name.
+ *   The browser writes only when the person chooses (or in the one-off move
+ *   of an old preference); servers that render pages renew the valid cookie
+ *   they read (`preferenceRenewalHeaders`): Safari caps cookies written from
+ *   JavaScript at 7 days.
  *   The theme is applied as the `dark` class on <html> plus a matching
  *   `color-scheme`, before the first paint (see `preferences-script.ts`).
  *
@@ -45,6 +53,8 @@ export const HQ_THEMES: readonly HqTheme[] = ["light", "dark"]
 export const HQ_DEFAULT_THEME: HqTheme = "dark"
 /** Language when there is no cookie and the browser matches nothing. */
 export const HQ_DEFAULT_LANG = "en"
+/** localStorage mark left after the one-off move of an old preference. */
+export const HQ_MIGRATED_KEY = "hq-prefs-migrated"
 
 /** Supported languages, in selector order. Add one here and every product
  *  that uses the defaults offers it (it still needs its translations). */
@@ -55,36 +65,58 @@ export const HQ_LANGUAGES: readonly HqLanguage[] = [
 
 export const HQ_LANGUAGE_CODES: readonly string[] = HQ_LANGUAGES.map((l) => l.code)
 
-/** Accepts a list of codes or of `HqLanguage`. */
-export type SupportedLanguages = readonly string[] | readonly HqLanguage[]
+/** Accepts a list of codes or of `HqLanguage` (null entries are ignored). */
+export type SupportedLanguages = readonly (string | HqLanguage | null | undefined)[]
 
-function codesOf(supported: SupportedLanguages | undefined): readonly string[] {
+/** The codes of a supported-languages list; default es, en. */
+export function languageCodes(supported?: SupportedLanguages | null): readonly string[] {
   if (!supported) return HQ_LANGUAGE_CODES
-  return (supported as readonly (string | HqLanguage)[]).map((l) => (typeof l === "string" ? l : l.code))
+  return supported
+    .map((l) => (typeof l === "string" ? l : l && typeof l.code === "string" ? l.code : null))
+    .filter((c): c is string => typeof c === "string" && c.length > 0)
+}
+
+// ── Labels of the shared selector ───────────────────────────────────────
+
+export interface PreferencesLabels {
+  theme: string
+  light: string
+  dark: string
+  language: string
+}
+
+/** Accessible labels of the selector, by the language being shown. */
+export const PREFERENCES_LABELS: Record<"es" | "en", PreferencesLabels> = {
+  es: { theme: "Tema", light: "Tema claro", dark: "Tema oscuro", language: "Idioma" },
+  en: { theme: "Theme", light: "Light theme", dark: "Dark theme", language: "Language" },
 }
 
 // ── Reading ─────────────────────────────────────────────────────────────
 
 /**
- * Value of the first cookie called `name` in a `Cookie` header or in
- * `document.cookie`; null when absent. Percent-decoded when possible.
+ * Value of the LAST cookie called `name` in a `Cookie` header or in
+ * `document.cookie` (what Next and Starlette read); null when absent. The
+ * value is returned as is: no %-decoding, no unquoting.
  */
 export function readCookie(cookies: string | null | undefined, name: string): string | null {
   if (typeof cookies !== "string" || !cookies) return null
+  let found: string | null = null
   for (const part of cookies.split(";")) {
     const eq = part.indexOf("=")
     if (eq === -1) continue
     if (part.slice(0, eq).trim() !== name) continue
-    let value = part.slice(eq + 1).trim()
-    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1)
-    try {
-      value = decodeURIComponent(value)
-    } catch {
-      // keep the raw value; validation will reject it if it is odd
-    }
-    return value
+    found = part.slice(eq + 1).trim()
   }
-  return null
+  return found
+}
+
+/** How many cookies called `name` the string holds. */
+export function countCookie(cookies: string | null | undefined, name: string): number {
+  if (typeof cookies !== "string" || !cookies) return 0
+  return cookies.split(";").filter((part) => {
+    const eq = part.indexOf("=")
+    return eq !== -1 && part.slice(0, eq).trim() === name
+  }).length
 }
 
 /** "light" | "dark", or null for anything else (exact, case-sensitive). */
@@ -95,7 +127,7 @@ export function parseTheme(value: unknown): HqTheme | null {
 /** One of the supported codes, or null for anything else (exact). */
 export function parseLang(value: unknown, supported?: SupportedLanguages): string | null {
   if (typeof value !== "string") return null
-  return codesOf(supported).includes(value) ? value : null
+  return languageCodes(supported).includes(value) ? value : null
 }
 
 /** The valid `hq_theme` in a cookie string, or null. */
@@ -123,7 +155,7 @@ export function resolveTheme(input: { cookie?: unknown; prefersLight?: boolean |
 
 /**
  * Language ranges of an Accept-Language header, best first (by q, then by
- * position), lower-cased, without q=0 and without "*".
+ * position), lower-cased, without q=0, an unreadable q, or "*".
  */
 export function parseAcceptLanguage(header: string | null | undefined): string[] {
   if (typeof header !== "string" || !header.trim()) return []
@@ -153,7 +185,7 @@ export function matchLanguage(
   accepted: string | readonly string[] | null | undefined,
   supported?: SupportedLanguages
 ): string | null {
-  const codes = codesOf(supported)
+  const codes = languageCodes(supported)
   const tags = typeof accepted === "string" ? parseAcceptLanguage(accepted) : (accepted ?? []).map((t) => String(t).trim().toLowerCase())
   for (const tag of tags) {
     if (!tag) continue
@@ -170,10 +202,11 @@ export function resolveLanguage(input: {
   accepted?: string | readonly string[] | null
   supported?: SupportedLanguages
 }): string {
+  const codes = languageCodes(input.supported)
   return (
     parseLang(input.cookie, input.supported) ??
     matchLanguage(input.accepted, input.supported) ??
-    (codesOf(input.supported).includes(HQ_DEFAULT_LANG) ? HQ_DEFAULT_LANG : codesOf(input.supported)[0] ?? HQ_DEFAULT_LANG)
+    (codes.includes(HQ_DEFAULT_LANG) ? HQ_DEFAULT_LANG : codes[0] ?? HQ_DEFAULT_LANG)
   )
 }
 
@@ -201,13 +234,13 @@ export function getServerPreferences(input: {
 /**
  * `Domain` for the preference cookies on this host: ".hedgequarter.com" for
  * hedgequarter.com and its subdomains, otherwise undefined (host-only).
- * Accepts a hostname or a Host header (a port is ignored).
+ * Accepts a hostname or a Host header (a port is ignored). A host ending in
+ * a dot, an IPv6 literal or anything outside [a-z0-9.-] gets no Domain.
  */
 export function cookieDomainFor(host: string | null | undefined): string | undefined {
   if (typeof host !== "string") return undefined
-  let h = host.trim().toLowerCase()
-  if (h.startsWith("[")) return undefined // IPv6 literal
-  h = h.replace(/:\d+$/, "").replace(/\.$/, "")
+  const h = host.trim().toLowerCase().replace(/:\d+$/, "")
+  if (!/^[a-z0-9.-]+$/.test(h) || h.endsWith(".")) return undefined
   if (h === "hedgequarter.com" || h.endsWith(".hedgequarter.com")) return HQ_COOKIE_DOMAIN
   return undefined
 }
@@ -221,10 +254,42 @@ export function serializePreferenceCookie(
   value: string,
   options: { host?: string | null; secure?: boolean } = {}
 ): string {
-  let out = `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${HQ_PREFERENCE_MAX_AGE}; SameSite=Lax`
+  let out = `${name}=${value}; Path=/; Max-Age=${HQ_PREFERENCE_MAX_AGE}; SameSite=Lax`
   const domain = cookieDomainFor(options.host)
   if (domain) out += `; Domain=${domain}`
   if (options.secure) out += "; Secure"
+  return out
+}
+
+/** `Set-Cookie` string that expires the host-only copy of `name`. */
+export function expireHostOnlyCookie(name: string, options: { secure?: boolean } = {}): string {
+  return `${name}=; Path=/; Max-Age=0; SameSite=Lax${options.secure ? "; Secure" : ""}`
+}
+
+/**
+ * For the server of each product (its proxy / middleware), on document
+ * navigations only: the `Set-Cookie` headers that renew the VALID
+ * `hq_theme` / `hq_lang` the request carries — same value, contract
+ * attributes, Domain rule — so a cookie written from JavaScript (7 days in
+ * Safari) lives a year again. Nothing for absent or invalid cookies. On a
+ * hedgequarter host where a name comes twice, the host-only copy is
+ * expired first.
+ */
+export function preferenceRenewalHeaders(input: {
+  cookie?: string | null
+  host?: string | null
+  secure?: boolean
+  supported?: SupportedLanguages
+}): string[] {
+  const out: string[] = []
+  const shared = cookieDomainFor(input.host) !== undefined
+  const renew = (name: string, value: string | null) => {
+    if (value === null) return
+    if (shared && countCookie(input.cookie, name) > 1) out.push(expireHostOnlyCookie(name, { secure: input.secure }))
+    out.push(serializePreferenceCookie(name, value, { host: input.host, secure: input.secure }))
+  }
+  renew(HQ_THEME_COOKIE, readThemeCookie(input.cookie))
+  renew(HQ_LANG_COOKIE, readLangCookie(input.cookie, input.supported))
   return out
 }
 
@@ -237,6 +302,7 @@ function writeCookie(name: string, value: string): boolean {
   const opts = browserCookieOptions()
   if (!opts) return false
   try {
+    if (cookieDomainFor(opts.host)) document.cookie = expireHostOnlyCookie(name, { secure: opts.secure })
     document.cookie = serializePreferenceCookie(name, value, opts)
     return readCookie(document.cookie, name) === value
   } catch {
@@ -258,6 +324,18 @@ export function writeLangCookie(lang: string, supported?: SupportedLanguages): b
 
 // ── Browser helpers ─────────────────────────────────────────────────────
 
+/** Name of the page-lifetime memory of the last theme chosen; the boot
+ *  script reads it too (cookies blocked: the choice holds until reload). */
+const CHOICE_GLOBAL = "__hqThemeChoice"
+
+function rememberedChoice(): HqTheme | null {
+  try {
+    return typeof window === "undefined" ? null : parseTheme((window as unknown as Record<string, unknown>)[CHOICE_GLOBAL])
+  } catch {
+    return null
+  }
+}
+
 /** Browser only: the OS asks for light (true), dark (false) or nothing (null). */
 export function systemPrefersLight(): boolean | null {
   try {
@@ -278,9 +356,13 @@ function documentCookie(): string | null {
   }
 }
 
-/** Browser only: the effective theme right now (cookie → OS → dark). */
+/**
+ * Browser only: the effective theme right now — cookie → the theme chosen
+ * on this page if the cookie could not be stored → OS → dark.
+ */
 export function getBrowserTheme(): HqTheme {
-  return resolveTheme({ cookie: readCookie(documentCookie(), HQ_THEME_COOKIE), prefersLight: systemPrefersLight() })
+  const cookie = readThemeCookie(documentCookie())
+  return cookie ?? rememberedChoice() ?? resolveTheme({ prefersLight: systemPrefersLight() })
 }
 
 /** Browser only: the effective language right now (cookie → navigator → en). */
@@ -294,10 +376,14 @@ export function getBrowserLanguage(supported?: SupportedLanguages): string {
   return resolveLanguage({ cookie: readCookie(documentCookie(), HQ_LANG_COOKIE), accepted, supported })
 }
 
+function rootElement(root?: HTMLElement): HTMLElement | null {
+  return root ?? (typeof document === "undefined" ? null : document.documentElement)
+}
+
 /** Browser only: puts the theme on <html> (`dark` class + `color-scheme`). */
 export function applyTheme(theme: HqTheme, root?: HTMLElement): void {
   try {
-    const el = root ?? (typeof document === "undefined" ? null : document.documentElement)
+    const el = rootElement(root)
     if (!el) return
     el.classList.toggle("dark", theme === "dark")
     el.style.colorScheme = theme
@@ -306,17 +392,38 @@ export function applyTheme(theme: HqTheme, root?: HTMLElement): void {
   }
 }
 
-/** Browser only: stores and applies a theme picked by the person. */
-export function setTheme(theme: HqTheme): void {
-  if (!parseTheme(theme)) return
-  writeThemeCookie(theme)
+/** Browser only: sets `<html lang>`, for products that translate on the
+ *  client (the server-rendered ones set it in their layout). */
+export function applyLang(lang: string, root?: HTMLElement): void {
+  try {
+    const el = rootElement(root)
+    if (el && typeof lang === "string" && lang) el.lang = lang
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Browser only: stores and applies a theme picked by the person. If the
+ * cookie cannot be stored, the choice still holds for this page. Returns
+ * whether the cookie stuck.
+ */
+export function setTheme(theme: HqTheme): boolean {
+  if (!parseTheme(theme)) return false
+  try {
+    if (typeof window !== "undefined") (window as unknown as Record<string, unknown>)[CHOICE_GLOBAL] = theme
+  } catch {
+    // ignore
+  }
+  const stored = writeThemeCookie(theme)
   applyTheme(theme)
+  return stored
 }
 
 /** Browser only: the theme currently painted on <html>. */
 export function getAppliedTheme(root?: HTMLElement): HqTheme | null {
   try {
-    const el = root ?? (typeof document === "undefined" ? null : document.documentElement)
+    const el = rootElement(root)
     if (!el) return null
     return el.classList.contains("dark") ? "dark" : "light"
   } catch {
@@ -324,12 +431,36 @@ export function getAppliedTheme(root?: HTMLElement): HqTheme | null {
   }
 }
 
+const NOTIFIED_KEY = "hq-prefs-lang-notified"
+
+function sessionGet(key: string): string | null {
+  try {
+    return typeof sessionStorage === "undefined" ? null : sessionStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function sessionSet(key: string, value: string | null): void {
+  try {
+    if (typeof sessionStorage === "undefined") return
+    if (value === null) sessionStorage.removeItem(key)
+    else sessionStorage.setItem(key, value)
+  } catch {
+    // ignore
+  }
+}
+
 /**
- * Browser only. When the tab comes back (`visibilitychange` → visible, or
- * `focus`) re-reads the cookies: re-applies the theme (a change made in
- * another product shows without reloading) and, when `hq_lang` holds a
- * valid language different from `getLang()`, calls `onLangChange` — the
- * product decides whether to reload or just switch. Returns a cleanup.
+ * Browser only. When the tab comes back (`visibilitychange` → visible,
+ * `focus`, or `pageshow` from the back/forward cache) re-reads the cookies:
+ * re-applies the theme (a change made in another product shows without
+ * reloading) and, when `hq_lang` holds a valid language different from the
+ * one painted (`getLang()`), calls `onLangChange` — once per value: the
+ * last value reported is remembered (sessionStorage), so a product whose
+ * server ignores the cookie does not reload on every return. Without a
+ * known painted language (`getLang` absent or empty) it never reports. One
+ * return fires several events; only the first acts. Returns a cleanup.
  */
 export function startPreferencesSync(options: {
   getLang?: () => string | null | undefined
@@ -337,23 +468,48 @@ export function startPreferencesSync(options: {
   supported?: SupportedLanguages
 }): () => void {
   if (typeof document === "undefined" || typeof window === "undefined") return () => {}
+  let lastSeen: string | null | undefined
+  let memoryNotified: string | null = null
   const check = () => {
+    const cookies = documentCookie()
+    const snapshot = `${readCookie(cookies, HQ_THEME_COOKIE)}|${readCookie(cookies, HQ_LANG_COOKIE)}`
+    if (snapshot === lastSeen) return
+    lastSeen = snapshot
     applyTheme(getBrowserTheme())
     if (!options.onLangChange) return
-    const lang = readLangCookie(documentCookie(), options.supported)
-    if (lang && lang !== options.getLang?.()) options.onLangChange(lang)
+    const painted = options.getLang?.()
+    const lang = readLangCookie(cookies, options.supported)
+    if (!painted || !lang) return
+    if (lang === painted) {
+      memoryNotified = null
+      sessionSet(NOTIFIED_KEY, null)
+      return
+    }
+    const notified = sessionGet(NOTIFIED_KEY) ?? memoryNotified
+    if (notified === lang) return
+    memoryNotified = lang
+    sessionSet(NOTIFIED_KEY, lang)
+    options.onLangChange(lang)
   }
   const onVisible = () => {
     if (document.visibilityState === "visible") check()
   }
+  const onPageShow = (event: Event) => {
+    if ((event as PageTransitionEvent).persisted) {
+      lastSeen = undefined // the page was frozen: check again even if nothing seems to change
+      check()
+    }
+  }
   try {
     document.addEventListener("visibilitychange", onVisible)
     window.addEventListener("focus", check)
+    window.addEventListener("pageshow", onPageShow)
   } catch {
     return () => {}
   }
   return () => {
     document.removeEventListener("visibilitychange", onVisible)
     window.removeEventListener("focus", check)
+    window.removeEventListener("pageshow", onPageShow)
   }
 }

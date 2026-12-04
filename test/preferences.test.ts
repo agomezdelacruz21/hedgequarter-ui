@@ -6,6 +6,11 @@ import assert from "node:assert/strict"
 
 import {
   HQ_LANGUAGES,
+  applyLang,
+  countCookie,
+  getBrowserTheme,
+  languageCodes,
+  preferenceRenewalHeaders,
   cookieDomainFor,
   getServerPreferences,
   matchLanguage,
@@ -27,17 +32,30 @@ import { installFakeBrowser } from "./support/fake-browser.ts"
 
 // ── Reading and validating ──────────────────────────────────────────────
 
-test("readCookie finds a cookie among others, trims, unquotes and decodes", () => {
+test("readCookie finds a cookie among others and returns the value as is", () => {
   const header = "a=1; hq_theme=dark;hq_lang = es ; x=%20y; q=\"light\""
   assert.equal(readCookie(header, "hq_theme"), "dark")
   assert.equal(readCookie(header, "hq_lang"), "es")
-  assert.equal(readCookie(header, "x"), " y")
-  assert.equal(readCookie(header, "q"), "light")
+  assert.equal(readCookie(header, "x"), "%20y") // no %-decoding
+  assert.equal(readCookie(header, "q"), '"light"') // no unquoting
   assert.equal(readCookie(header, "missing"), null)
   assert.equal(readCookie("xhq_theme=dark; hq_themex=light", "hq_theme"), null)
-  assert.equal(readCookie("hq_theme=a; hq_theme=b", "hq_theme"), "a")
-  assert.equal(readCookie("hq_theme=%E0%A4%A", "hq_theme"), "%E0%A4%A") // bad escape kept raw
   for (const empty of ["", null, undefined, 42 as unknown as string]) assert.equal(readCookie(empty, "hq_theme"), null)
+})
+
+test("duplicated cookie: the LAST copy wins (as Next and Starlette read it)", () => {
+  assert.equal(readCookie("hq_theme=dark; hq_theme=light", "hq_theme"), "light")
+  assert.equal(readThemeCookie("hq_theme=light; other=1; hq_theme=dark"), "dark")
+  assert.equal(readThemeCookie("hq_theme=light; hq_theme=pink"), null, "the last one decides, even if invalid")
+  assert.equal(countCookie("hq_theme=a; x=1; hq_theme=b", "hq_theme"), 2)
+  assert.equal(countCookie("x=1", "hq_theme"), 0)
+})
+
+test("validation is exact on the raw value: encoded or quoted values are invalid", () => {
+  for (const raw of ["%64ark", "%22dark%22", '"dark"', "dark%20", "DARK"]) {
+    assert.equal(readThemeCookie(`hq_theme=${raw}`), null, raw)
+  }
+  for (const raw of ["%65s", '"es"', "es%00"]) assert.equal(readLangCookie(`hq_lang=${raw}`), null, raw)
 })
 
 test("odd hq_theme values are rejected", () => {
@@ -63,6 +81,8 @@ test("odd hq_lang values are rejected; the list of languages is a parameter", ()
   assert.equal(parseLang("fr", ["es", "en", "fr"]), "fr")
   assert.equal(parseLang("fr", [...HQ_LANGUAGES, { code: "fr", label: "Français" }]), "fr")
   assert.equal(parseLang("en", ["es"]), null)
+  assert.equal(parseLang("fr", [null, undefined, "es", { code: "fr", label: "Français" }]), "fr")
+  assert.deepEqual(languageCodes([null, "es", undefined, { code: "en", label: "English" }, ""]), ["es", "en"])
   assert.equal(readLangCookie("hq_lang=es"), "es")
   assert.equal(readLangCookie("hq_lang=de"), null)
 })
@@ -164,7 +184,6 @@ test("Domain=.hedgequarter.com only on hedgequarter.com and its subdomains", () 
     "ledger.hedgequarter.com",
     "auth.hedgequarter.com",
     "LEDGER.HedgeQuarter.COM",
-    "ledger.hedgequarter.com.", // trailing dot
     "auth.hedgequarter.com:443", // Host header
     "a.b.hedgequarter.com",
   ]) {
@@ -182,6 +201,11 @@ test("Domain=.hedgequarter.com only on hedgequarter.com and its subdomains", () 
     "hedgequarter.co",
     "xhedgequarter.com",
     "ledger.hedgequarter.community",
+    "ledger.hedgequarter.com.", // trailing dot: no Domain
+    "hedgequarter.com.",
+    "led_ger.hedgequarter.com", // outside [a-z0-9.-]
+    "ledger.hedgequarter.com/x",
+    "ledger hedgequarter.com",
     "",
     null,
     undefined,
@@ -212,12 +236,15 @@ test("writeThemeCookie / writeLangCookie write the contract cookie and refuse od
   const b = installFakeBrowser({ hostname: "grid.hedgequarter.com", protocol: "https:" })
   try {
     assert.equal(writeThemeCookie("light"), true)
-    assert.equal(b.sets.at(-1), "hq_theme=light; Path=/; Max-Age=31536000; SameSite=Lax; Domain=.hedgequarter.com; Secure")
+    assert.deepEqual(b.sets, [
+      "hq_theme=; Path=/; Max-Age=0; SameSite=Lax; Secure", // host-only copy expired first
+      "hq_theme=light; Path=/; Max-Age=31536000; SameSite=Lax; Domain=.hedgequarter.com; Secure",
+    ])
     assert.equal(writeLangCookie("es"), true)
     assert.equal(b.jar.get("hq_lang"), "es")
     assert.equal(writeThemeCookie("system" as never), false)
     assert.equal(writeLangCookie("fr"), false)
-    assert.equal(b.sets.length, 2)
+    assert.equal(b.sets.length, 4)
   } finally {
     b.uninstall()
   }
@@ -276,6 +303,177 @@ test("startPreferencesSync: on return to the tab, re-applies the theme and repor
     b.jar.set("hq_theme", "dark")
     b.dispatch(b.window, "focus")
     assert.equal(b.root.classList.contains("dark"), false, "stopped")
+  } finally {
+    b.uninstall()
+  }
+})
+
+test("writing on a hedgequarter host removes a stale host-only copy, so the choice sticks", () => {
+  // shared copy written first, a stale host-only copy later: the host-only one is read
+  const b = installFakeBrowser({
+    hostname: "ledger.hedgequarter.com",
+    protocol: "https:",
+    copies: [
+      { name: "hq_theme", value: "dark", domain: ".hedgequarter.com" },
+      { name: "hq_theme", value: "light" },
+    ],
+  })
+  try {
+    assert.equal(getBrowserTheme(), "light")
+    assert.equal(writeThemeCookie("dark"), true)
+    assert.deepEqual(b.jar.copies("hq_theme"), [{ domain: ".hedgequarter.com", value: "dark" }])
+    assert.equal(getBrowserTheme(), "dark")
+  } finally {
+    b.uninstall()
+  }
+})
+
+test("on localhost a write is host-only and expires nothing", () => {
+  const b = installFakeBrowser({ hostname: "localhost" })
+  try {
+    writeLangCookie("en")
+    assert.deepEqual(b.sets, ["hq_lang=en; Path=/; Max-Age=31536000; SameSite=Lax"])
+  } finally {
+    b.uninstall()
+  }
+})
+
+// ── Server renewal ──────────────────────────────────────────────────────
+
+test("renewal: Set-Cookie for each VALID preference, same value, contract attributes", () => {
+  assert.deepEqual(
+    preferenceRenewalHeaders({ cookie: "a=1; hq_theme=light; hq_lang=es", host: "grid.hedgequarter.com", secure: true }),
+    [
+      "hq_theme=light; Path=/; Max-Age=31536000; SameSite=Lax; Domain=.hedgequarter.com; Secure",
+      "hq_lang=es; Path=/; Max-Age=31536000; SameSite=Lax; Domain=.hedgequarter.com; Secure",
+    ]
+  )
+  assert.deepEqual(preferenceRenewalHeaders({ cookie: "hq_lang=en", host: "localhost:3000", secure: false }), [
+    "hq_lang=en; Path=/; Max-Age=31536000; SameSite=Lax",
+  ])
+  assert.deepEqual(preferenceRenewalHeaders({ cookie: "hq_theme=dark", host: "evilhedgequarter.com", secure: true }), [
+    "hq_theme=dark; Path=/; Max-Age=31536000; SameSite=Lax; Secure",
+  ])
+})
+
+test("renewal: nothing for absent or invalid preferences", () => {
+  assert.deepEqual(preferenceRenewalHeaders({ cookie: "", host: "ledger.hedgequarter.com", secure: true }), [])
+  assert.deepEqual(preferenceRenewalHeaders({ cookie: null, host: "ledger.hedgequarter.com" }), [])
+  assert.deepEqual(
+    preferenceRenewalHeaders({ cookie: "hq_theme=system; hq_lang=fr; hq_x=1", host: "ledger.hedgequarter.com", secure: true }),
+    []
+  )
+  assert.deepEqual(preferenceRenewalHeaders({ cookie: "hq_theme=%64ark", host: "ledger.hedgequarter.com" }), [])
+  assert.deepEqual(preferenceRenewalHeaders({ cookie: "hq_lang=fr", host: "localhost", supported: ["es", "en", "fr"] }), [
+    "hq_lang=fr; Path=/; Max-Age=31536000; SameSite=Lax",
+  ])
+})
+
+test("renewal with two copies: the last value, and the host-only copy expired first (hedgequarter only)", () => {
+  assert.deepEqual(
+    preferenceRenewalHeaders({ cookie: "hq_theme=dark; hq_theme=light", host: "ledger.hedgequarter.com", secure: true }),
+    [
+      "hq_theme=; Path=/; Max-Age=0; SameSite=Lax; Secure",
+      "hq_theme=light; Path=/; Max-Age=31536000; SameSite=Lax; Domain=.hedgequarter.com; Secure",
+    ]
+  )
+  assert.deepEqual(preferenceRenewalHeaders({ cookie: "hq_theme=dark; hq_theme=light", host: "localhost" }), [
+    "hq_theme=light; Path=/; Max-Age=31536000; SameSite=Lax",
+  ])
+})
+
+// ── Blocked cookies, <html lang>, sync details ──────────────────────────
+
+test("blocked cookies: the chosen theme holds for the page, also when the tab comes back", () => {
+  const b = installFakeBrowser({ cookiesBlocked: true, prefersLight: true })
+  try {
+    const stop = startPreferencesSync({})
+    assert.equal(setTheme("dark"), false)
+    assert.equal(getBrowserTheme(), "dark")
+    b.dispatch(b.window, "focus")
+    assert.equal(b.root.classList.contains("dark"), true)
+    stop()
+  } finally {
+    b.uninstall()
+  }
+})
+
+test("applyLang sets <html lang>", () => {
+  const b = installFakeBrowser()
+  try {
+    applyLang("es")
+    assert.equal(b.root.lang, "es")
+    applyLang("")
+    assert.equal(b.root.lang, "es", "empty value ignored")
+  } finally {
+    b.uninstall()
+  }
+})
+
+test("sync: no language report without a known painted language", () => {
+  const b = installFakeBrowser({ cookie: "hq_lang=en" })
+  try {
+    const seen: string[] = []
+    const stop = startPreferencesSync({ onLangChange: (l) => seen.push(l) })
+    b.dispatch(b.window, "focus")
+    const stop2 = startPreferencesSync({ getLang: () => "", onLangChange: (l) => seen.push(l) })
+    b.dispatch(b.window, "focus")
+    assert.deepEqual(seen, [])
+    stop()
+    stop2()
+  } finally {
+    b.uninstall()
+  }
+})
+
+test("sync: one return fires visibilitychange and focus, but acts once", () => {
+  const b = installFakeBrowser({ cookie: "hq_lang=en" })
+  try {
+    const seen: string[] = []
+    startPreferencesSync({ getLang: () => "es", onLangChange: (l) => seen.push(l) })
+    b.dispatch(b.document, "visibilitychange")
+    b.dispatch(b.window, "focus")
+    assert.deepEqual(seen, ["en"])
+  } finally {
+    b.uninstall()
+  }
+})
+
+test("sync: reports each value once per tab, even across reloads (server that ignores the cookie)", () => {
+  const session: Record<string, string> = {}
+  const seen: string[] = []
+  for (let page = 0; page < 3; page++) {
+    // every page load the server keeps painting "es" while the cookie says "en"
+    const b = installFakeBrowser({ cookie: "hq_lang=en", session })
+    try {
+      startPreferencesSync({ getLang: () => "es", onLangChange: (l) => seen.push(l) })
+      b.dispatch(b.window, "focus")
+    } finally {
+      b.uninstall()
+    }
+  }
+  assert.deepEqual(seen, ["en"])
+
+  // a new value is reported again
+  const b = installFakeBrowser({ cookie: "hq_lang=en", session })
+  try {
+    startPreferencesSync({ getLang: () => "es", onLangChange: (l) => seen.push(l), supported: ["es", "en", "fr"] })
+    b.jar.set("hq_lang", "fr")
+    b.dispatch(b.window, "focus")
+    assert.deepEqual(seen, ["en", "fr"])
+  } finally {
+    b.uninstall()
+  }
+})
+
+test("sync: pageshow from the back/forward cache re-checks; a normal pageshow does not", () => {
+  const b = installFakeBrowser({ cookie: "hq_theme=dark" })
+  try {
+    startPreferencesSync({})
+    b.dispatch(b.window, "pageshow", { persisted: false })
+    assert.equal(b.root.classList.contains("dark"), false, "not persisted: ignored")
+    b.dispatch(b.window, "pageshow", { persisted: true })
+    assert.equal(b.root.classList.contains("dark"), true)
   } finally {
     b.uninstall()
   }

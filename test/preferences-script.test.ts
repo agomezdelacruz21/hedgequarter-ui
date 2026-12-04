@@ -12,8 +12,9 @@ import { createFakeBrowser, type FakeBrowserOptions } from "./support/fake-brows
 
 const LS = String.fromCharCode(0x2028)
 
-function boot(options: FakeBrowserOptions, script = hqPreferencesScript()) {
+function boot(options: FakeBrowserOptions, script = hqPreferencesScript(), choice?: string) {
   const b = createFakeBrowser(options)
+  if (choice) b.window.__hqThemeChoice = choice
   const context = vm.createContext({ document: b.document, window: b.window, location: b.location })
   vm.runInContext(script, context)
   return Object.assign(b, { theme: () => (b.root.classList.contains("dark") ? "dark" : "light") })
@@ -76,7 +77,9 @@ test("move uses the contract's Domain and Secure on hedgequarter.com over https"
     script
   )
   assert.deepEqual(b.sets, [
+    "hq_theme=; Path=/; Max-Age=0; SameSite=Lax; Secure", // host-only copy expired first
     "hq_theme=dark; Path=/; Max-Age=31536000; SameSite=Lax; Domain=.hedgequarter.com; Secure",
+    "hq_lang=; Path=/; Max-Age=0; SameSite=Lax; Secure",
     "hq_lang=es; Path=/; Max-Age=31536000; SameSite=Lax; Domain=.hedgequarter.com; Secure",
   ])
   const trap = boot({ hostname: "evilhedgequarter.com", protocol: "https:", storage: { "sentinel-theme": "dark" } }, script)
@@ -154,4 +157,95 @@ test("back to the tab: re-reads hq_theme (visibilitychange and focus); follows O
   assert.equal(os.theme(), "light")
   os.setPrefersLight(false)
   assert.equal(os.theme(), "dark")
+})
+
+test("one-off move for real: the mark stops an old value from coming back when the cookie disappears", () => {
+  const script = hqPreferencesScript({ legacyThemeKeys: ["ledger-theme"], legacyLangKeys: ["grid-lang"] })
+  const storage: Record<string, string> = { "ledger-theme": "light", "grid-lang": "es" }
+  const first = boot({ storage, prefersLight: false }, script)
+  assert.equal(first.theme(), "light")
+  assert.equal(storage["hq-prefs-migrated"], "1")
+  // the cookies expire or get cleared; the old keys are still there
+  const later = boot({ storage, prefersLight: false }, script)
+  assert.equal(later.theme(), "dark", "follows the OS, not the old key")
+  assert.equal(later.sets.length, 0)
+})
+
+test("the mark is left even when nothing had to move (cookie already there)", () => {
+  const storage: Record<string, string> = { "ledger-theme": "light" }
+  boot({ cookie: "hq_theme=dark", storage }, hqPreferencesScript({ legacyThemeKeys: ["ledger-theme"] }))
+  assert.equal(storage["hq-prefs-migrated"], "1")
+})
+
+test("no mark when the move did not stick (cookies blocked) or without legacy keys", () => {
+  const storage: Record<string, string> = { "ledger-theme": "light" }
+  boot({ cookiesBlocked: true, storage }, hqPreferencesScript({ legacyThemeKeys: ["ledger-theme"] }))
+  assert.equal(storage["hq-prefs-migrated"], undefined)
+  const plain: Record<string, string> = {}
+  boot({ storage: plain }, hqPreferencesScript())
+  assert.equal(plain["hq-prefs-migrated"], undefined)
+})
+
+test("duplicated hq_theme: the script paints the LAST copy", () => {
+  const b = boot({
+    hostname: "ledger.hedgequarter.com",
+    copies: [
+      { name: "hq_theme", value: "dark", domain: ".hedgequarter.com" },
+      { name: "hq_theme", value: "light" },
+    ],
+    prefersLight: false,
+  })
+  assert.equal(b.theme(), "light")
+})
+
+test("a move on a hedgequarter host leaves a single shared copy", () => {
+  const b = boot(
+    {
+      hostname: "grid.hedgequarter.com",
+      protocol: "https:",
+      copies: [{ name: "hq_theme", value: "pink" }],
+      storage: { "grid-theme": "light" },
+    },
+    hqPreferencesScript({ legacyThemeKeys: ["grid-theme"] })
+  )
+  assert.deepEqual(b.jar.copies("hq_theme"), [{ domain: ".hedgequarter.com", value: "light" }])
+})
+
+test("host ending in a dot or with odd characters: no Domain", () => {
+  const script = hqPreferencesScript({ legacyThemeKeys: ["t"] })
+  for (const hostname of ["ledger.hedgequarter.com.", "led_ger.hedgequarter.com"]) {
+    const b = boot({ hostname, storage: { t: "dark" } }, script)
+    assert.deepEqual(b.sets, ["hq_theme=dark; Path=/; Max-Age=31536000; SameSite=Lax"], hostname)
+  }
+})
+
+test("raw values only: an encoded or quoted cookie is invalid in the script too", () => {
+  for (const raw of ["%64ark", '"dark"', "%22dark%22"]) {
+    assert.equal(boot({ cookie: `hq_theme=${raw}`, prefersLight: true }).theme(), "light", raw)
+  }
+})
+
+test("cookies blocked: the theme chosen on this page wins over the OS when the tab returns", () => {
+  const b = boot({ cookiesBlocked: true, prefersLight: true }, hqPreferencesScript(), "dark")
+  assert.equal(b.theme(), "dark")
+  b.dispatch(b.window, "focus")
+  assert.equal(b.theme(), "dark")
+})
+
+test("pageshow from the back/forward cache re-applies; a normal pageshow does not", () => {
+  const b = boot({ cookie: "hq_theme=light" })
+  b.jar.set("hq_theme", "dark")
+  b.dispatch(b.window, "pageshow", { persisted: false })
+  assert.equal(b.theme(), "light")
+  b.dispatch(b.window, "pageshow", { persisted: true })
+  assert.equal(b.theme(), "dark")
+})
+
+test("supported languages with null entries are tolerated", () => {
+  const script = hqPreferencesScript({
+    legacyLangKeys: ["l"],
+    supported: [null, "es", undefined, { code: "fr", label: "Français" }],
+  })
+  assert.doesNotThrow(() => new vm.Script(script))
+  assert.equal(boot({ storage: { l: "fr" } }, script).jar.get("hq_lang"), "fr")
 })
